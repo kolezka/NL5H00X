@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Read the projector's light-source temperature, fan and brightness over adb.
 
-status and watch are read-only. The two set commands write one value each,
-only after a guard reading passes, and read the value back.
+status and watch are read-only. A status reading without fan data exits 1
+and prints the remaining measurements. Set commands require a full reading
+before writing one value and reading it back.
 
   zythermal.py status            one reading, human readable
   zythermal.py status --json     the same reading as JSON
@@ -178,7 +179,7 @@ class Adb:
         return p.stdout
 
 
-def read_status(adb):
+def read_status(adb, *, allow_missing_fans=False):
     adb.connect()
     sep = "__ZYTHERMAL_SEP__"
     out = adb.shell("; echo %s; ".join([
@@ -197,15 +198,21 @@ def read_status(adb):
     if model != EXPECTED_MODEL:
         raise DeviceError("model is %r, expected %s" % (model, EXPECTED_MODEL))
     temp = parse_temp(parts[1].strip("\r\n"))
-    return {
+    status = {
         "model": model,
         "light_temp_c": temp,
         "level": classify(temp),
         "thermal_management": parse_bool_prop("vendor.zy.power.tm.enable", parts[2]),
         "brightness": parse_int("screen_brightness", parts[3]),
-        "fans": parse_fan_log(parts[4]),
         "overrides": parse_overrides(parts[5]),
     }
+    try:
+        status["fans"] = parse_fan_log(parts[4])
+    except ReadError as e:
+        if not allow_missing_fans:
+            raise
+        status.update(fans=None, fan_error=str(e))
+    return status
 
 
 def guard(s):
@@ -222,11 +229,19 @@ def guard(s):
             raise GuardError("fan %d reports bAbnormal=1" % idx)
 
 
+def guarded_status(adb):
+    try:
+        s = read_status(adb)
+    except ReadError as e:
+        raise ReadError("%s; nothing written" % e) from e
+    guard(s)
+    return s
+
+
 def set_brightness(adb, value):
     if not BRIGHTNESS_MIN <= value <= BRIGHTNESS_MAX:
         raise GuardError("brightness %d outside %d..%d" % (value, BRIGHTNESS_MIN, BRIGHTNESS_MAX))
-    s = read_status(adb)
-    guard(s)
+    s = guarded_status(adb)
     before = s["brightness"]
     adb.shell("settings put system screen_brightness %d" % value)
     after = parse_int("screen_brightness", adb.shell("settings get system screen_brightness"))
@@ -237,8 +252,7 @@ def set_brightness(adb, value):
 
 def _set_vendor_prop(adb, name, value):
     """Guarded root setprop with read-back. value None clears the property."""
-    s = read_status(adb)
-    guard(s)
+    guarded_status(adb)
     before = adb.shell("getprop %s" % name).strip()
     text = "" if value is None else str(value)
     out = adb.shell("su 0 setprop %s '%s'; echo __RC__=$?" % (name, text))
@@ -291,6 +305,9 @@ def format_status(s):
         lines.append("OVERRIDE           %s=%s" % (k, v))
     if "vendor.zy.power.tm.temp" in s["overrides"]:
         lines.append("WARNING            tm.temp replaces the measured temperature")
+    if s["fans"] is None:
+        lines.append("fan: unavailable")
+        return "\n".join(lines)
     for idx in sorted(s["fans"]):
         f = s["fans"][idx]
         lines.append("fan %d              duty %d, max_speed %s, abnormal %s"
@@ -319,8 +336,11 @@ def main(argv=None):
     adb = Adb(args.target)
     try:
         if args.cmd == "status":
-            s = read_status(adb)
+            s = read_status(adb, allow_missing_fans=True)
             print(json.dumps(s, ensure_ascii=False) if args.json else format_status(s))
+            if s["fans"] is None:
+                print("partial reading: %s" % s["fan_error"], file=sys.stderr)
+                return 1
             return 0
         if args.cmd == "brightness":
             before, after = set_brightness(adb, args.value)

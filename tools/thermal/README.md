@@ -6,20 +6,25 @@ brightness over adb. `status` and `watch` are read-only. `brightness`, `poll`,
 it back.
 
 ```sh
-python3 tools/thermal/zythermal.py status          # one reading
-python3 tools/thermal/zythermal.py status --json
-python3 tools/thermal/zythermal.py watch -i 5      # repeat until Ctrl-C
-python3 tools/thermal/zythermal.py brightness 150  # 10..255, no root
-python3 tools/thermal/zythermal.py poll 200        # thermal loop period, ms, su 0
-python3 tools/thermal/zythermal.py poll default    # clear, back to 40 ms
-python3 tools/thermal/zythermal.py policy 1        # fan curve 0..3, su 0
-python3 tools/thermal/zythermal.py protect 1       # light off at 80 °C, su 0
-python3 tools/thermal/zythermal.py protect default # back to 0, log only
-python3 tools/thermal/test_zythermal.py            # tests, no device
+./nl5h00x thermal                 # menu; also option 9 in ./nl5h00x
+./nl5h00x thermal status          # one reading
+./nl5h00x thermal status --json
+./nl5h00x thermal watch -i 5      # repeat until Ctrl-C
+./nl5h00x thermal brightness 150  # 10..255, no root
+./nl5h00x thermal poll 200        # thermal loop period, not fan speed
+./nl5h00x thermal poll default    # clear, back to 40 ms
+./nl5h00x thermal policy 2        # QUIET fan curve, not a fixed RPM
+./nl5h00x thermal policy default  # restore the factory curve
+./nl5h00x thermal protect 1       # light off at 80 °C, su 0
+./nl5h00x thermal protect default # back to 0, log only
+uv run python -m unittest discover -s tools/thermal  # tests, no device
 ```
 
-Target defaults to `192.168.50.229:5555`. Override it with `--target` or
-`NL5H00X_ADB`, and the adb binary with `ADB`. The tool refuses any device whose
+The launcher uses `uv` offline if installed, otherwise `python3`, and takes `adb`
+from `PATH` unless `ADB` is set. You can still run `tools/thermal/zythermal.py` directly.
+The thermal target defaults to `192.168.50.229:5555`. Use `thermal --target HOST:PORT status`
+or set `NL5H00X_ADB` before opening the menu. Verify the target shown before confirming a change.
+The tool refuses any device whose
 `ro.product.model` is not `NL5H00X_TP`.
 
 ## Where the values come from
@@ -35,8 +40,11 @@ Target defaults to `192.168.50.229:5555`. Override it with `--target` or
 The fan loop runs in `vendor.hisilicon.hardware.hwtvmw@1.0-service`, inside
 `/vendor/lib/libhitvservice.so`. This unit has no hwmon, pwm or thermal_zone
 nodes, so the log is the only fan telemetry. Duty is the raw PWM value the
-loop set, not RPM. A value that is missing or malformed exits 1 with a message,
-never a blank or zero reading.
+loop set, not RPM. If fan records are missing or incomplete, `status` prints the
+other readings and `fan: unavailable`, explains why on stderr, and exits 1.
+JSON reports `"fans": null` with a `fan_error` message. This does not mean the
+fan is stopped or healthy. `watch` and all setters still require a full reading;
+a setter that cannot read it exits 1 before writing anything.
 
 The tool also prints any set value of `vendor.zy.power.tm.temp`,
 `tm.policy` or `tm.protect`. Disassembly of `Thermistor::getTemperature()`
@@ -49,7 +57,7 @@ model, 3 a guard refused or the read-back did not match.
 
 ## Set commands and their guard
 
-Before writing, both commands take a full reading and refuse (exit 3, nothing
+Before writing, all four setters take a full reading and refuse (exit 3, nothing
 written) when any of these holds: light temperature at or above 75 °C,
 `vendor.zy.power.tm.enable` not true, `vendor.zy.power.tm.temp` set, or a fan
 reporting `bAbnormal=1`. Values outside the range are refused before any read.

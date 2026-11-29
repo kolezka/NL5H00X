@@ -42,6 +42,7 @@ Leave the projector connected during a fallback restart. After unlock, HOME open
 - `./nl5h00x install <apk> [flags]`: install an app normally, with a checked `/system/app` fallback if installs are gated. See [Installing apps](docs/INSTALL_LOCKED.md).
 - `./nl5h00x root <command> [args]`: manage app root with `status`, `install`, `allow PKG`, `deny PKG` or `revert`. For the optional app-root setup, build its artifacts with `root/build.sh` first. See [Root for apps](root/README.md).
 - `./nl5h00x tools`: open tools and hidden settings.
+- `./nl5h00x thermal`: open the thermal menu (also option 9 in the guided menu). Use `./nl5h00x thermal status` for a reading or `./nl5h00x thermal policy 2` for the QUIET fan profile. Changing settings requires a complete reading. See [Thermal controls](tools/thermal/README.md).
 - `./nl5h00x repair`: diagnose a launcher boot failure and print serial-console steps when adb is unavailable.
 - `./nl5h00x install-gate off|on|status`: inspect or change the vendor install gate. `off` changes `/system/build.prop` for every app on the projector and needs `adb reboot` to take effect; unlock never runs it. See [the gate and its revert](docs/INSTALL_LOCKED.md).
 - `./nl5h00x help`: show all commands.

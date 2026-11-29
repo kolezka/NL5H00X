@@ -26,6 +26,7 @@ Usage: nl5h00x [command] [args...]
   install <apk> [flags]    install an app
   root <command> [args]    status, install, allow PKG, deny PKG, revert
   tools                    tools and hidden settings
+  thermal [command]        thermal menu, or status/watch/policy/brightness/poll/protect
   repair                   diagnose a launcher boot failure
   install-gate <command>   off, on, status
   help                     show this usage
@@ -62,6 +63,15 @@ case "$command" in
         esac
         ;;
     tools) exec "$SCRIPTS/TOOLS.sh" "$@" ;;
+    thermal)
+        export ADB="${ADB:-adb}"
+        tool="$HERE/tools/thermal/zythermal.py"
+        if [[ $# -eq 0 ]]; then tool="$HERE/tools/thermal/menu.py"; fi
+        if command -v uv >/dev/null; then
+            exec uv run --directory "$HERE" --no-project --offline --no-python-downloads python "$tool" "$@"
+        fi
+        exec python3 "$tool" "$@"
+        ;;
     repair) exec "$SCRIPTS/UNLOCK.sh" --repair "$@" ;;
     install-gate)
         if [[ -x "$SCRIPTS/INSTALL_GATE.sh" ]]; then
