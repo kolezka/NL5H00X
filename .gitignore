@@ -16,3 +16,7 @@ root/sudcheck
 root/sudprobe
 firmware/include/secrets.h
 firmware/.pio/
+
+# Local code-index output (graphify, CodeGraph), rebuilt per machine
+graphify-out/
+.codegraph/
