@@ -201,13 +201,24 @@ stage it in `/data/local/tmp`, write with `su 0 sh -c "cat staged > target"` and
 confirm with `sha256sum` (the `adb push` trap in [BOOT_BRANDING.md](BOOT_BRANDING.md)
 applies to `/system` as well). The router is the simpler and reversible choice.
 
+A per-app firewall such as AFWall+ (installed here as `dev.ukanth.ufirewall`)
+cannot single out `com.newlink.service`. Firewalls of that kind filter by uid,
+and this package runs as shared uid 1000 (`android.uid.system`) together with
+27 other packages, including the framework, `com.android.providers.settings`,
+the TV settings, `com.newlink.cast` and `com.hisilicon.miracast`. Cutting uid
+1000 cuts all of them. Checked on 2026-11-29 with `dumpsys package` and
+`pm list packages -U`.
+
 `TOOLS.sh` does the hosts edit for you: ROOT, "Block vendor updates and
 telemetry". It points the three names above at `0.0.0.0`, keeps a hash-checked
 copy of the original in `./projector-backup-hosts-<timestamp>/`, verifies the
 written file by hash and remounts `/` read-only. Run the same entry again to
 take the block off; that gives back the original file byte for byte. Applied
 to the reference unit on 2026-10-31: the three names resolve locally and
-`www.google.com` still resolves normally.
+`www.google.com` still resolves normally. Rechecked on 2026-11-29: the three
+entries are still in `/system/etc/hosts`, and `ping` on the device resolves
+`www.newlinksz.com` and `whois.pconline.com.cn` to `127.0.0.1`. The two
+raw IPs above are not covered by the hosts file.
 
 ## 6. Reproducing the audit
 
