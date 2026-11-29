@@ -307,6 +307,20 @@ local_md5() {
     md5 -q "$1" 2>/dev/null || md5sum "$1" 2>/dev/null | awk '{print $1}'
 }
 
+# sha256 of a device file, empty when it is missing or unreadable.
+remote_sha256() {
+    adb_root_exec "sha256sum $1" 2>/dev/null | tr -d '\r' \
+        | awk 'NR == 1 && $1 ~ /^[0-9a-f]+$/ && length($1) == 64 { print $1 }'
+}
+
+local_sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        shasum -a 256 "$1" | awk '{print $1}'
+    fi
+}
+
 # ============================================================================
 # BACKUP HELPER FUNCTIONS
 # ============================================================================

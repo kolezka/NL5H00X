@@ -54,6 +54,7 @@ This firmware adds `SETUP_WIZARD` to the HOME intent, so `com.newlink.wtprovisio
 
 ## When something goes wrong
 
+- If a partition backup reports `pull failed`, the toolkit logs the ADB error and retries over `exec-out`. It checks the size and SHA-256 against the source partition before saving `boot.img` or `system.img`. If the device has no readable `boot` partition by name, the toolkit skips `boot.img` instead of guessing a partition number. A previous image it cannot verify is kept as `*.img.unverified.*`. Check the full-device image result separately.
 - If the projector does not boot, use [Boot deadlock](docs/BOOT_DEADLOCK.md) for a disabled `wtprovision` and [Will not boot](docs/UNBOOTABLE.md) for other causes.
 - If you need the stock recovery console, read [Recovery](docs/RECOVERY.md) before writing a bootloader message or rebooting.
 - If you want the stock launcher back, run `./nl5h00x revert`; the generated `RESTORE.sh` is in your backup directory for broader restores, but a hardware restore is still on HOLD because it has not been tested on this unit.
