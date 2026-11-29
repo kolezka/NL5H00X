@@ -102,8 +102,8 @@ scripts/lib/installgate.sh:87:    if ! adb push "$source" "$INSTALL_GATE_STAGED"
 scripts/lib/menu.sh:107:    command -v adb >/dev/null || return 0
 scripts/lib/menu.sh:108:    adb devices 2>/dev/null | grep -q "device$" || return 0
 scripts/lib/menu.sh:110:    DEV_MODEL=$(adb shell getprop ro.product.model 2>/dev/null | tr -d ' \r\n')
-scripts/lib/menu.sh:299:    if ! command -v adb >/dev/null; then
-scripts/lib/menu.sh:300:        print_error "adb is not installed or not in PATH"
+scripts/lib/menu.sh:300:    if ! command -v adb >/dev/null; then
+scripts/lib/menu.sh:301:        print_error "adb is not installed or not in PATH"
 scripts/lib/menu.sh:62:        printf "  ${DIM}%s${NC}\n" "connect over USB, or: adb connect <ip>:5555"
 scripts/lib/root.sh:126:# adb root itself runs through su. Any edit to the live su risks losing root
 scripts/lib/root.sh:134:    print_error "adb root lost after touching $SU_HYBRID_PATH"
@@ -136,7 +136,7 @@ MATCHED_LINES 128
 COMMAND rg -n '/adb|\$\{?ADB|command -v adb|which adb' scripts/
 scripts/lib/common.sh:60:    if ! command -v adb &>/dev/null; then
 scripts/lib/menu.sh:107:    command -v adb >/dev/null || return 0
-scripts/lib/menu.sh:299:    if ! command -v adb >/dev/null; then
+scripts/lib/menu.sh:300:    if ! command -v adb >/dev/null; then
 scripts/lib/root.sh:31:SU_ALLOW_DIR="/data/adb"
 scripts/lib/root.sh:32:SU_ALLOW_FILE="/data/adb/su-allow"
 MATCHED_LINES 5

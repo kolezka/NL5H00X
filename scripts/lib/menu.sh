@@ -291,6 +291,7 @@ draw_menu() {
     echo "  [6] Root for apps"
     echo "  [7] Tools and hidden settings"
     echo "  [8] Refresh"
+    echo "  [9] Thermal: temperature and fan profile"
     echo "  [q] Quit"
     echo
 }
@@ -316,6 +317,7 @@ guided_menu() {
             6) run_root ;;
             7) run_tools ;;
             8) : ;;
+            9) "$SCRIPT_DIR/../nl5h00x" thermal ;;
             q|Q) echo; exit 0 ;;
             *) : ;;
         esac

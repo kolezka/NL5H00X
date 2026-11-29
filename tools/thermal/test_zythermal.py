@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Parser and boundary tests for zythermal.py. No device needed."""
 import io
+import json
 import os
 import sys
 import unittest
@@ -264,13 +265,13 @@ class Guards(unittest.TestCase):
 
 
 class MainExitCodes(unittest.TestCase):
-    def run_main(self, out):
+    def run_main(self, out, *args):
         orig = z.Adb
         z.Adb = lambda target: FakeAdb(out)
         try:
             o, e = io.StringIO(), io.StringIO()
             with redirect_stdout(o), redirect_stderr(e):
-                rc = z.main(["status"])
+                rc = z.main(list(args) or ["status"])
             return rc, o.getvalue(), e.getvalue()
         finally:
             z.Adb = orig
@@ -283,8 +284,39 @@ class MainExitCodes(unittest.TestCase):
     def test_empty_log_exits_1_with_message(self):
         rc, out, err = self.run_main(shell_output(log=""))
         self.assertEqual(rc, 1)
-        self.assertEqual(out, "")
+        self.assertIn("55.1 °C", out)
+        self.assertIn("102/255", out)
+        self.assertIn("fan: unavailable", out)
         self.assertIn("no ZYPowerManager fan lines", err)
+
+    def test_partial_json_is_decodable_and_reports_missing_fan(self):
+        rc, out, err = self.run_main(shell_output(log=LOG.splitlines()[0]), "status", "--json")
+        self.assertEqual(rc, 1)
+        self.assertTrue(out, "expected a partial JSON reading on stdout")
+        reading = json.loads(out)
+        self.assertIsNone(reading["fans"])
+        self.assertEqual(reading["light_temp_c"], 55.1)
+        self.assertEqual(reading["brightness"], 102)
+        self.assertIn("no duty", reading["fan_error"])
+        self.assertIn("no duty", err)
+
+    def test_missing_fan_does_not_hide_an_invalid_measurement(self):
+        rc, out, err = self.run_main(shell_output(temp="broken", log=""))
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("light_temp is malformed", err)
+
+    def test_setters_refuse_before_any_write_without_complete_fan_data(self):
+        from unittest.mock import patch
+        for cmd, value in [("brightness", "150"), ("poll", "200"), ("policy", "2"), ("protect", "1")]:
+            for log in ("", LOG.splitlines()[0]):
+                with self.subTest(cmd=cmd, log=log):
+                    adb = RecordingAdb(shell_output(log=log))
+                    err = io.StringIO()
+                    with patch.object(z, "Adb", return_value=adb), redirect_stderr(err):
+                        rc = z.main([cmd, value])
+                    self.assertEqual(adb.writes, [])
+                    self.assertNotEqual(rc, 0)
+                    self.assertIn("nothing written", err.getvalue())
 
     def test_wrong_model_exits_2(self):
         rc, _, err = self.run_main(shell_output(model="X"))
