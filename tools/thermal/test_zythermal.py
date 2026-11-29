@@ -12,8 +12,10 @@ import zythermal as z  # noqa: E402
 LOG = """\
 11-29 04:16:30.820  1578  1846 D ZYPowerManager: [Run:860] CoolingFan_0 bMaxSpeed=0 bAbnormal=0!
 11-29 04:16:32.826  1578  1846 D ZYPowerManager: [Run:859] CoolingFan_0 PWM Duty Change 636 => 609!
-11-29 04:16:32.826  1578  1846 D ZYPowerManager: [Run:860] CoolingFan_0 bMaxSpeed=0 bAbnormal=1!
+11-29 04:16:32.826  1578  1846 D ZYPowerManager: [Run:860] CoolingFan_0 bMaxSpeed=0 bAbnormal=0!
 """
+ABNORMAL_LOG = LOG.rstrip("\n").rsplit("\n", 1)[0] + "\n" + \
+    "11-29 04:16:32.826  1578  1846 D ZYPowerManager: [Run:860] CoolingFan_0 bMaxSpeed=0 bAbnormal=1!\n"
 SEP = "__ZYTHERMAL_SEP__"
 
 
@@ -45,8 +47,9 @@ class Parsers(unittest.TestCase):
             z.parse_temp("hot")
 
     def test_fan_log_takes_latest(self):
-        fans = z.parse_fan_log(LOG)
-        self.assertEqual(fans, {0: {"duty": 609, "max_speed": False, "abnormal": True}})
+        self.assertEqual(z.parse_fan_log(LOG),
+                         {0: {"duty": 609, "max_speed": False, "abnormal": False}})
+        self.assertEqual(z.parse_fan_log(ABNORMAL_LOG)[0]["abnormal"], True)
 
     def test_fan_log_empty_is_error_not_idle(self):
         with self.assertRaisesRegex(z.ReadError, "no ZYPowerManager"):
@@ -97,6 +100,112 @@ class Overrides(unittest.TestCase):
             z.read_status(FakeAdb(shell_output(ov="40\n")))
 
 
+class RecordingAdb:
+    """Status reads return a fixed output; writes are recorded and stored."""
+
+    def __init__(self, status, ptms="", su_ok=True, sticky_brightness=None, sticky_ptms=None):
+        self.status = status
+        self.ptms = ptms
+        self.brightness = "102"
+        self.su_ok = su_ok
+        self.sticky = sticky_brightness
+        self.writes = []
+        self.sticky_ptms = sticky_ptms
+
+    def connect(self):
+        pass
+
+    def shell(self, cmd):
+        if cmd.startswith("getprop ro.product.model"):
+            return self.status
+        if cmd.startswith("settings put system screen_brightness "):
+            self.writes.append(cmd)
+            self.brightness = self.sticky or cmd.rsplit(" ", 1)[1]
+            return ""
+        if cmd == "settings get system screen_brightness":
+            return self.brightness + "\n"
+        if cmd.startswith("su 0 setprop vendor.zy.power.ptms "):
+            self.writes.append(cmd)
+            if not self.su_ok:
+                return "su: permission denied\n__RC__=1\n"
+            self.ptms = self.sticky_ptms if self.sticky_ptms is not None else cmd.split("'")[1]
+            return "__RC__=0\n"
+        if cmd == "getprop vendor.zy.power.ptms":
+            return self.ptms + "\n"
+        raise AssertionError("unexpected command: %s" % cmd)
+
+
+class Setters(unittest.TestCase):
+    def test_brightness_writes_and_reads_back(self):
+        adb = RecordingAdb(shell_output())
+        self.assertEqual(z.set_brightness(adb, 150), (102, 150))
+        self.assertEqual(adb.writes, ["settings put system screen_brightness 150"])
+
+    def test_brightness_out_of_range_writes_nothing(self):
+        adb = RecordingAdb(shell_output())
+        with self.assertRaisesRegex(z.GuardError, "outside 10..255"):
+            z.set_brightness(adb, 5)
+        self.assertEqual(adb.writes, [])
+
+    def test_brightness_readback_mismatch_refused(self):
+        adb = RecordingAdb(shell_output(), sticky_brightness="102")
+        with self.assertRaisesRegex(z.GuardError, "read-back screen_brightness=102"):
+            z.set_brightness(adb, 150)
+
+    def test_poll_writes_and_reads_back(self):
+        adb = RecordingAdb(shell_output())
+        self.assertEqual(z.set_poll(adb, 200), ("", "200"))
+        self.assertEqual(adb.writes, ["su 0 setprop vendor.zy.power.ptms '200'; echo __RC__=$?"])
+
+    def test_poll_default_clears(self):
+        adb = RecordingAdb(shell_output(), ptms="200")
+        self.assertEqual(z.set_poll(adb, None), ("200", ""))
+
+    def test_poll_out_of_range_writes_nothing(self):
+        adb = RecordingAdb(shell_output())
+        for v in (9, 10001):
+            with self.assertRaisesRegex(z.GuardError, "outside 10..10000"):
+                z.set_poll(adb, v)
+        self.assertEqual(adb.writes, [])
+
+    def test_poll_readback_mismatch_refused(self):
+        adb = RecordingAdb(shell_output(), sticky_ptms="")
+        with self.assertRaisesRegex(z.GuardError, "read-back vendor.zy.power.ptms=''"):
+            z.set_poll(adb, 200)
+
+    def test_poll_su_failure_refused(self):
+        adb = RecordingAdb(shell_output(), su_ok=False)
+        with self.assertRaisesRegex(z.GuardError, "setprop failed"):
+            z.set_poll(adb, 200)
+
+
+class Guards(unittest.TestCase):
+    def refused(self, status, pattern):
+        adb = RecordingAdb(status)
+        with self.assertRaisesRegex(z.GuardError, pattern):
+            z.set_brightness(adb, 150)
+        with self.assertRaisesRegex(z.GuardError, pattern):
+            z.set_poll(adb, 200)
+        self.assertEqual(adb.writes, [])
+
+    def test_hot_refused(self):
+        self.refused(shell_output(temp="75.0℃"), "at or above 75")
+
+    def test_just_below_warning_allowed(self):
+        adb = RecordingAdb(shell_output(temp="74.9℃"))
+        z.set_brightness(adb, 150)
+        self.assertEqual(len(adb.writes), 1)
+
+    def test_thermal_management_off_refused(self):
+        self.refused(shell_output(tm="false"), "tm.enable is not true")
+
+    def test_temp_override_refused(self):
+        self.refused(shell_output(ov="40\n\n\n"), "tm.temp is set")
+
+    def test_abnormal_fan_refused(self):
+        self.refused(shell_output(log=ABNORMAL_LOG), "fan 0 reports bAbnormal=1")
+
+
 class MainExitCodes(unittest.TestCase):
     def run_main(self, out):
         orig = z.Adb
@@ -124,6 +233,18 @@ class MainExitCodes(unittest.TestCase):
         rc, _, err = self.run_main(shell_output(model="X"))
         self.assertEqual(rc, 2)
         self.assertIn("expected NL5H00X_TP", err)
+
+    def test_guard_refusal_exits_3(self):
+        orig = z.Adb
+        z.Adb = lambda target: RecordingAdb(shell_output(temp="80℃"))
+        try:
+            e = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(e):
+                rc = z.main(["poll", "200"])
+        finally:
+            z.Adb = orig
+        self.assertEqual(rc, 3)
+        self.assertIn("refused: light temperature 80.0", e.getvalue())
 
 
 if __name__ == "__main__":

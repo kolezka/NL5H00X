@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
 """Read the projector's light-source temperature, fan and brightness over adb.
 
-Read-only. Every value comes from a getprop, settings or logcat read; nothing
-is written to the device. Control commands are not implemented yet, because
-the meaning of the vendor.zy.power.* properties is not verified.
+status and watch are read-only. The two set commands write one value each,
+only after a guard reading passes, and read the value back.
 
   zythermal.py status            one reading, human readable
   zythermal.py status --json     the same reading as JSON
   zythermal.py watch [-i SEC]    repeat the reading until Ctrl-C
+  zythermal.py brightness N      settings screen_brightness, 10..255, no root
+  zythermal.py poll MS|default   vendor.zy.power.ptms, 10..10000 ms, needs su 0
 
 The fan and thermal loop runs in vendor.hisilicon.hardware.hwtvmw@1.0-service
 (ZYPowerManager in /vendor/lib/libhitvservice.so). Its log lines are the only
 fan telemetry: there is no hwmon, pwm or thermal_zone node on this unit.
 
 Exit codes: 0 ok, 1 a value was missing or malformed, 2 device not reachable
-or not the expected model.
+or not the expected model, 3 a guard refused the write or the read-back did
+not match.
 """
 import argparse
 import json
@@ -41,6 +43,17 @@ class ReadError(Exception):
 
 class DeviceError(Exception):
     """adb could not reach the expected device."""
+
+
+class GuardError(Exception):
+    """A set command refused to write, or its read-back did not match."""
+
+
+# Range accepted by settings on this unit (mScreenBrightnessSettingMinimum/Maximum).
+BRIGHTNESS_MIN, BRIGHTNESS_MAX = 10, 255
+# ZYPowerManager::updatePollingTimeMs(int) rejects values below 10 and above
+# 10000; RunCommon reads vendor.zy.power.ptms with default 40.
+POLL_MIN, POLL_MAX, POLL_DEFAULT = 10, 10000, 40
 
 
 def parse_temp(raw):
@@ -188,6 +201,50 @@ def read_status(adb):
     }
 
 
+def guard(s):
+    """Refuse a write unless the thermal loop looks healthy."""
+    if s["light_temp_c"] >= WARNING_C:
+        raise GuardError("light temperature %.1f °C is at or above %.0f °C"
+                         % (s["light_temp_c"], WARNING_C))
+    if not s["thermal_management"]:
+        raise GuardError("vendor.zy.power.tm.enable is not true")
+    if "vendor.zy.power.tm.temp" in s["overrides"]:
+        raise GuardError("vendor.zy.power.tm.temp is set, the measured temperature is not used")
+    for idx, f in s["fans"].items():
+        if f["abnormal"]:
+            raise GuardError("fan %d reports bAbnormal=1" % idx)
+
+
+def set_brightness(adb, value):
+    if not BRIGHTNESS_MIN <= value <= BRIGHTNESS_MAX:
+        raise GuardError("brightness %d outside %d..%d" % (value, BRIGHTNESS_MIN, BRIGHTNESS_MAX))
+    s = read_status(adb)
+    guard(s)
+    before = s["brightness"]
+    adb.shell("settings put system screen_brightness %d" % value)
+    after = parse_int("screen_brightness", adb.shell("settings get system screen_brightness"))
+    if after != value:
+        raise GuardError("read-back screen_brightness=%d, expected %d" % (after, value))
+    return before, after
+
+
+def set_poll(adb, value):
+    """value None restores the default by clearing the property."""
+    if value is not None and not POLL_MIN <= value <= POLL_MAX:
+        raise GuardError("poll %d ms outside %d..%d" % (value, POLL_MIN, POLL_MAX))
+    s = read_status(adb)
+    guard(s)
+    before = adb.shell("getprop vendor.zy.power.ptms").strip()
+    text = "" if value is None else str(value)
+    out = adb.shell("su 0 setprop vendor.zy.power.ptms '%s'; echo __RC__=$?" % text)
+    if "__RC__=0" not in out:
+        raise GuardError("setprop failed: %s" % out.strip())
+    after = adb.shell("getprop vendor.zy.power.ptms").strip()
+    if after != text:
+        raise GuardError("read-back vendor.zy.power.ptms=%r, expected %r" % (after, text))
+    return before, after
+
+
 def format_status(s):
     lines = [
         "model              %s" % s["model"],
@@ -215,6 +272,10 @@ def main(argv=None):
     st.add_argument("--json", action="store_true")
     wa = sub.add_parser("watch")
     wa.add_argument("-i", "--interval", type=float, default=5.0)
+    br = sub.add_parser("brightness")
+    br.add_argument("value", type=int)
+    po = sub.add_parser("poll")
+    po.add_argument("value", help="milliseconds, or 'default' for %d" % POLL_DEFAULT)
     args = ap.parse_args(argv)
 
     adb = Adb(args.target)
@@ -222,6 +283,21 @@ def main(argv=None):
         if args.cmd == "status":
             s = read_status(adb)
             print(json.dumps(s, ensure_ascii=False) if args.json else format_status(s))
+            return 0
+        if args.cmd == "brightness":
+            before, after = set_brightness(adb, args.value)
+            print("screen_brightness %d -> %d" % (before, after))
+            return 0
+        if args.cmd == "poll":
+            if args.value == "default":
+                value = None
+            else:
+                try:
+                    value = int(args.value)
+                except ValueError:
+                    raise GuardError("poll value %r is not a number or 'default'" % args.value)
+            before, after = set_poll(adb, value)
+            print("vendor.zy.power.ptms %r -> %r (unset = %d ms)" % (before, after, POLL_DEFAULT))
             return 0
         while True:
             s = read_status(adb)
@@ -238,6 +314,9 @@ def main(argv=None):
     except ReadError as e:
         print("error: %s" % e, file=sys.stderr)
         return 1
+    except GuardError as e:
+        print("refused: %s" % e, file=sys.stderr)
+        return 3
 
 
 if __name__ == "__main__":
