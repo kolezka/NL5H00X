@@ -1,8 +1,9 @@
 # Vendor telemetry, OTA and the update question
 
-**Summary:** the projector reports to the manufacturer on every boot and every
-network change. `com.newlink.service` posts the WiFi MAC, a city derived from a
-geo-IP lookup, customer and batch identifiers and a usage counter to
+**Summary:** the boot and network-change code can start a reporting service;
+starting the service is not evidence of an upload on every event.
+Depending on connectivity and activation state, `com.newlink.service` can post
+the Wi-Fi MAC, a city derived from a geo-IP lookup and vendor metadata to
 `www.newlinksz.com`, all over plain HTTP. There is no silent OTA path: the only
 firmware installer is a user-driven screen in the vendor settings app, and the
 vendor's update package returns 404 anyway. Android itself cannot be updated on
@@ -27,8 +28,18 @@ Trigger chain:
 
 1. `BootCompleteReceiver` starts `BootService`.
 2. `BootService` waits 60 s, then starts `MyServices`.
-3. `NetWorkChangeReceiver` starts `MyServices` again on every connectivity
-   change.
+3. When Android calls `NetWorkChangeReceiver.onReceive`, the method logs the
+   action and requests `MyServices` without testing connectivity. The manifest
+   declaration has no recorded action. `BootService` declares a field of type
+   `NetWorkChangeReceiver`, but neither its constructor nor `onCreate()`
+   constructs or registers that receiver. Its `onDestroy()` only calls the
+   superclass. REA found no incoming reference to the receiver constructor in
+   this APK. As a control, the same constructor lookup found `BootService$3`
+   called by `BootService.onStartCommand` at DEX code-unit offset 43. This
+   narrows the direct construction path; it does not rule out instantiation
+   by the Android framework or reflection, or establish live event delivery.
+   `MyServices` checks connectivity before preparing a report; see the
+   [boot reporting trace](ANDROID_REA_2026-11-27.md#data-prepared-by-the-boot-reporting-service-rea).
 
 `MyServices` builds one JSON object (class `com.newlink.service.Entity`) and
 sends it to three endpoints with OkHttp:
@@ -39,10 +50,27 @@ sends it to three endpoints with OkHttp:
 | `http://www.newlinksz.com/product/verification` | Sent when activated. |
 | `http://www.newlinksz.com/product/usetime` | Sent when activated. |
 
-Fields in the JSON: `macaddr`, `city`, `project_id`, `cusname`, `batch`,
-`systemVersion`, `usetime`, `authenticate`. `city` comes from a separate GET to
-`http://whois.pconline.com.cn/ip.jsp`, a Chinese geo-IP service on China
-Telecom's network. `https://www.baidu.com` is used only as a connectivity probe.
+Fields in the JSON (`com.newlink.service.Entity`, full list from the dex on
+2026-10-25): `macaddr`, `city`, `project_id`, `cusname`, `batch`,
+`systemVersion`, `usetime`, `authenticate`, `createtime`, `args`, `hint`. `city`
+comes from a separate GET to `http://whois.pconline.com.cn/ip.jsp`, a Chinese
+geo-IP service on China Telecom's network. `https://www.baidu.com` is used only
+as a connectivity probe. The MAC is read with `Runtime.exec("cat
+/sys/class/net/wlan0/address")`.
+
+**It does not send GPS coordinates.** `Util.getLngAndLatWithNetwork()` exists in
+the dex, checks `ACCESS_FINE_LOCATION`, calls `getLastKnownLocation` and
+reverse-geocodes the result, but it has zero call sites anywhere in the APK
+(positive control: `getMac` has three). It is dead code. The location permission
+the package holds is real; the use of it is not.
+
+**It does not download or run code.** The response bodies go into a
+`ByteArrayOutputStream` and are parsed; nothing writes them to disk. There is no
+`DexClassLoader`, `ProcessBuilder`, `RecoverySystem`, `installPackage` or
+`setExecutable` anywhere in the dex. The four `Runtime.exec` calls are two
+`cat` of a MAC address, one `chmod 666` on a file copied from a USB stick, and
+one `ping -c 3`. The only persistent writes driven by the network path are
+`persist.sys.authenticate=1` and `persist.sys.date`.
 
 Confirmed live, not only in code: at audit time `netstat` on the device showed
 the `com.newlink.service` process with a connection to `171.105.61.4:80`, one of
@@ -81,8 +109,19 @@ above it contains:
   `UsbIntentService`, which looks for `macReplace.txt`, `nl_sn.txt`,
   `EthHWaddr.txt`, `panel_index.txt`, `screenReplace.txt`,
   `wifiConfiguration.txt`, `ZMEnvFile.txt`, `new_logo.jpg`, `bootvideo.mp4`,
-  `bootanimation.zip`, `activate.txt` and `activate_nowindow.txt` in the root
-  of the stick and applies them (MAC, serial, panel index, boot branding, WiFi).
+  `bootanimation.zip`, `activate.txt`, `activate_nowindow.txt`,
+  `autokeystone.txt`, `autotestmotor.txt`, `autotestvideo.txt` and
+  `factorytest.txt` in the root of the stick and applies them (MAC, serial,
+  panel index, boot branding, WiFi, and `VIRTUAL_RAM` in the U-Boot environment
+  via `ZMEnvFile.txt`).
+
+  **This is the real exposure in this package, not the telemetry.** The receiver
+  is `exported=true`, fires on any mounted volume, and the service runs as uid
+  `system` with `INSTALL_PACKAGES`, `MASTER_CLEAR`, `REBOOT`, `RECOVERY`,
+  `WRITE_SECURE_SETTINGS` and 75 other grants. Anyone with physical access and a
+  USB stick can rewrite this unit's MAC, serial number and boot branding, with
+  no root, no adb and no prompt. Treat the USB port as a provisioning interface,
+  because that is what the vendor shipped it as.
 - **Factory test screens.** `MacActivity`, `SNActivity`, `FactoryActivity`,
   `MotorRotation`, `VideoActivity` (exported, intent
   `android.newlink.factory_video`), `ToastActivity`, `ZMEnvFileActivity`.
@@ -118,10 +157,10 @@ calls `RecoverySystem.installPackage`. That app has no boot receiver, no alarm
 and no scheduled job. `com.newlink.service` contains no firmware install code.
 No `update.zip` or recovery command file exists on the device.
 
-Even a live package would probably not apply here: `RecoverySystem` writes a
-command to `misc` and reboots into recovery, and on this unit U-Boot boots the
-normal image regardless (see [BOOT_DEADLOCK.md](BOOT_DEADLOCK.md)). Untested,
-and it must stay untested: it is a one-shot experiment on the only unit.
+A `boot-recovery` BCB in `misc` booted the stock recovery image once on this
+unit. `adb reboot recovery` did not write that BCB and instead booted Android.
+Whether the vendor OTA installer writes a valid BCB or can apply a package is
+untested. See [RECOVERY.md](RECOVERY.md).
 
 ## 4. Can Android be updated
 
@@ -132,12 +171,13 @@ No.
 | Vendor OTA | Package returns 404. Was an Android 9 build anyway. |
 | GSI / Treble | `ro.treble.enabled=false`, `ro.vndk.lite=true`, 32-bit ARM. No maintained arm32 GSI exists past Android 10. |
 | A/B or `update_engine` | Not present. |
-| Recovery flash | Recovery image is real, U-Boot does not boot it. |
+| Recovery flash | U-Boot booted stock recovery once with a valid `boot-recovery` BCB. No Android update or restore was tested; see [RECOVERY.md](RECOVERY.md). |
 | U-Boot USB upgrade | The bootloader has `loader_upgrade` and "USB mandatory upgrade" strings, so a HiSilicon field-flash path exists in principle. There is no firmware to feed it and no console to watch it. |
 | Custom ROM | Kernel `4.9.127_s5` has no located GPL source; the display path needs vendor HALs plus per-unit panel calibration partitions. |
 
 Security patch level stays at 2019-11-05. What can be kept current is user
-space: the launcher, media apps and whatever else goes into `/system/app`.
+space: the launcher and media apps, installed normally while the vendor gate is
+off or through `/system/app` as a fallback. See [INSTALL_LOCKED.md](INSTALL_LOCKED.md).
 
 ## 5. Stopping the reporting
 
@@ -160,6 +200,25 @@ Editing `/system/etc/hosts` works too, but it is a root write to `/system`, so
 stage it in `/data/local/tmp`, write with `su 0 sh -c "cat staged > target"` and
 confirm with `sha256sum` (the `adb push` trap in [BOOT_BRANDING.md](BOOT_BRANDING.md)
 applies to `/system` as well). The router is the simpler and reversible choice.
+
+A per-app firewall such as AFWall+ (installed here as `dev.ukanth.ufirewall`)
+cannot single out `com.newlink.service`. Firewalls of that kind filter by uid,
+and this package runs as shared uid 1000 (`android.uid.system`) together with
+27 other packages, including the framework, `com.android.providers.settings`,
+the TV settings, `com.newlink.cast` and `com.hisilicon.miracast`. Cutting uid
+1000 cuts all of them. Checked on 2026-11-29 with `dumpsys package` and
+`pm list packages -U`.
+
+`TOOLS.sh` does the hosts edit for you: ROOT, "Block vendor updates and
+telemetry". It points the three names above at `0.0.0.0`, keeps a hash-checked
+copy of the original in `./projector-backup-hosts-<timestamp>/`, verifies the
+written file by hash and remounts `/` read-only. Run the same entry again to
+take the block off; that gives back the original file byte for byte. Applied
+to the reference unit on 2026-10-31: the three names resolve locally and
+`www.google.com` still resolves normally. Rechecked on 2026-11-29: the three
+entries are still in `/system/etc/hosts`, and `ping` on the device resolves
+`www.newlinksz.com` and `whois.pconline.com.cn` to `127.0.0.1`. The two
+raw IPs above are not covered by the hosts file.
 
 ## 6. Reproducing the audit
 

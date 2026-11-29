@@ -43,8 +43,19 @@ add_backup() {
 ui() {
     local sb="$1" script="$2" input="$3"; shift 3
     ( cd "$sb/run" || exit 1
-      PATH="$FAKE_ADB_DIR:$PATH" FAKE_ADB_STATE="$sb/state" APK_DIR="$sb/apks" "$@" \
+      PATH="$FAKE_ADB_DIR:$PATH" FAKE_ADB_STATE="$sb/state" APK_DIR="$sb/apks" \
+        env HOME_SETTLE_SECS=0 LAUNCHER_SETTLE_SECS=0 WTPROV_RESTART_TIMEOUT=2 "$@" \
         /bin/bash "$SCRIPTS/$script" <<<"$input" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' )
+}
+top() {
+    local sb="$1" command="$2" input="$3"; shift 3
+    local -a command_args
+    read -r -a command_args <<<"$command"
+    ( set -o pipefail
+      cd "$sb/run" || exit 1
+      PATH="$FAKE_ADB_DIR:$PATH" FAKE_ADB_STATE="$sb/state" APK_DIR="$sb/apks" \
+        env HOME_SETTLE_SECS=0 LAUNCHER_SETTLE_SECS=0 WTPROV_RESTART_TIMEOUT=2 "$@" \
+        /bin/bash "$REPO_ROOT/nl5h00x" ${command_args[@]+"${command_args[@]}"} <<<"$input" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' )
 }
 home_now() { tr -d '\r\n' < "$1/state/home_activity"; }
 dev() { PATH="$FAKE_ADB_DIR:$PATH" FAKE_ADB_STATE="$1/state" adb shell "$2" 2>/dev/null | tr -d '\r'; }
@@ -79,8 +90,19 @@ for s in TOOLS.sh UNLOCK.sh PROJECTOR.sh MAKE_BACKUP.sh; do
         bad "$s does not parse: $(echo "$out" | head -1)"
     fi
 done
+if out=$(/bin/bash -n "$REPO_ROOT/nl5h00x" 2>&1); then
+    ok "nl5h00x parses under /bin/bash"
+else
+    bad "nl5h00x does not parse: ${out:-missing entry point}"
+fi
 
 new_sandbox
+out=$(top "$sb" "" $'q\n')
+if echo "$out" | grep -qiE 'invalid option|unbound variable|syntax error|command not found|No such file'; then
+    bad "nl5h00x fails at runtime under /bin/bash"
+else
+    ok "nl5h00x runs under /bin/bash"
+fi
 for s in TOOLS.sh PROJECTOR.sh; do
     out=$(ui "$sb" "$s" $'q\n')
     if echo "$out" | grep -qiE 'invalid option|unbound variable|syntax error|command not found'; then
@@ -188,6 +210,12 @@ if echo "$out" | grep -qi 'verified backup is required'; then
 else
     bad "did not refuse"
 fi
+[[ "$out" != *"disables your only working home screen"* ]] \
+    && ok "does not claim the unlock disables the home screen" \
+    || bad "still claims the unlock disables the home screen"
+[[ "$out" == *"rewrites the launcher cache"* ]] \
+    && ok "explains the launcher cache rewrite" \
+    || bad "does not explain the launcher cache rewrite"
 [[ "$(home_now "$sb")" == "$STOCK"* ]] \
     && ok "device untouched" || bad "device changed despite refusal"
 sandbox_finish "$sb"
@@ -205,6 +233,26 @@ echo "$out" | grep -q 'All steps applied and verified' \
 out=$(ui "$sb" PROJECTOR.sh $'q\n')
 echo "$out" | grep -qi 'launcher .*unlocked' && ok "header shows unlocked" || bad "header still says locked"
 echo "$out" | grep -qi 'already unlocked' && ok "menu stops offering it" || bad "menu still offers the unlock"
+sandbox_finish "$sb"
+
+# ---------------------------------------------------------------------------
+head_ "UNLOCK.sh menu apply checks HOME like --apply-all does"
+# Choice 1 said "Everything is already applied" from the step states alone, so a
+# cache that wtprovision never reread left HOME on stock with no restart.
+
+new_sandbox; add_backup "$sb"
+( cd "$sb/run" && PATH="$FAKE_ADB_DIR:$PATH" FAKE_ADB_STATE="$sb/state" APK_DIR="$sb/apks" \
+    bash "$SCRIPTS/UNLOCK.sh" --apply-all --yes >/dev/null 2>&1 )
+echo "$STOCK/.WizardAciticity" > "$sb/state/home_activity"
+pid1=$(cat "$sb/state/wtprov_pid")
+out=$(ui "$sb" UNLOCK.sh $'1\nq\n' env FAKE_ADB_WTPROV_STALE=1)
+pid2=$(cat "$sb/state/wtprov_pid")
+[[ "$out" == *"HOME shows"* ]] && ok "says HOME disagrees with the cache" || bad "no HOME-shows line"
+[[ "$out" == *"restarting wtprovision"* ]] \
+    && ok "restarts wtprovision from the menu" || bad "no restart: $(echo "$out" | grep -i -e applied -e home | head -3)"
+[[ "$pid2" != "$pid1" ]] && ok "wtprovision pid changed" || bad "pid unchanged: $pid1"
+[[ "$(home_now "$sb")" == "$PROJECTIVY"* ]] \
+    && ok "HOME lands on Projectivy" || bad "home is '$(home_now "$sb")'"
 sandbox_finish "$sb"
 
 # ---------------------------------------------------------------------------
@@ -343,6 +391,191 @@ grep -qx 'com.apkpure.aegon' "$sb/state/packages_disabled" \
 out=$(ui "$sb" TOOLS.sh $'27\ncom.apkpure.aegon\ny\n\nq\n')
 grep -qx 'com.apkpure.aegon' "$sb/state/packages_disabled" \
     && bad "still frozen after an unfreeze" || ok "unfreezes it again"
+sandbox_finish "$sb"
+
+# ---------------------------------------------------------------------------
+head_ "TOOLS.sh blocks the vendor servers and removes the block byte for byte"
+# The block lives in /system/etc/hosts next to whatever else is there. Turning
+# it off has to give back the exact original file, including lines and blank
+# lines the toolkit did not write, and /system has to end read-only either way.
+
+VENDOR_HOSTS=(www.newlinksz.com cdn.newlink-sz.com whois.pconline.com.cn)
+hosts_file() { echo "$1/state/system/etc/hosts"; }
+blocked_count() {
+    local n=0 h
+    for h in "${VENDOR_HOSTS[@]}"; do
+        grep -qx "0.0.0.0 $h" "$(hosts_file "$1")" && n=$((n + 1))
+    done
+    echo "$n"
+}
+
+new_sandbox
+printf '\n10.0.0.5 nas.home\n\n' >> "$(hosts_file "$sb")"
+cp "$(hosts_file "$sb")" "$sb/hosts.before"
+
+out=$(ui "$sb" TOOLS.sh $'28\nn\n\nq\n')
+cmp -s "$sb/hosts.before" "$(hosts_file "$sb")" \
+    && ok "declining leaves the file alone" || bad "declining changed the file"
+
+out=$(ui "$sb" TOOLS.sh $'28\ny\n\nq\n')
+[[ "$(blocked_count "$sb")" == "3" ]] \
+    && ok "all three vendor names point at 0.0.0.0" \
+    || bad "only $(blocked_count "$sb") of 3 vendor names blocked: $(echo "$out" | grep -E 'ERROR|WARN' | head -1)"
+grep -qx '10.0.0.5 nas.home' "$(hosts_file "$sb")" \
+    && ok "keeps the entries it did not write" || bad "lost an existing entry"
+[[ "$(cat "$sb/state/mount_system" 2>/dev/null)" == "ro" ]] \
+    && ok "/system is read-only again" || bad "/system left read-write"
+echo "$out" | grep -q 'Vendor servers are blocked' \
+    && ok "says the block is on" || bad "no confirmation that the block is on"
+ls -d "$sb/run"/projector-backup-hosts-*/hosts.orig >/dev/null 2>&1 \
+    && ok "keeps a local copy of the original" || bad "no local copy of the original"
+
+out=$(ui "$sb" TOOLS.sh $'28\ny\n\nq\n')
+echo "$out" | grep -q 'On now' \
+    && ok "sees the block it wrote" || bad "does not recognise its own block"
+cmp -s "$sb/hosts.before" "$(hosts_file "$sb")" \
+    && ok "removing it restores the original byte for byte" \
+    || bad "file differs from the original after removing the block"
+[[ "$(cat "$sb/state/mount_system" 2>/dev/null)" == "ro" ]] \
+    && ok "/system is read-only after removing it" || bad "/system left read-write after removal"
+sandbox_finish "$sb"
+
+# The file a hand edit on the real projector left on 2026-10-31, before this
+# entry existed. The entry has to recognise it and undo it to stock.
+new_sandbox
+cp "$(hosts_file "$sb")" "$sb/hosts.stock"
+printf '\n%s\n0.0.0.0 www.newlinksz.com\n0.0.0.0 cdn.newlink-sz.com\n0.0.0.0 whois.pconline.com.cn\n' \
+    '# Block vendor OTA and telemetry (see docs/VENDOR_TELEMETRY.md)' >> "$(hosts_file "$sb")"
+out=$(ui "$sb" TOOLS.sh $'28\ny\n\nq\n')
+cmp -s "$sb/hosts.stock" "$(hosts_file "$sb")" \
+    && ok "undoes the hand-made block to the stock file" \
+    || bad "the hand-made block did not come off cleanly"
+sandbox_finish "$sb"
+
+# ---------------------------------------------------------------------------
+head_ "nl5h00x help lists every subcommand"
+new_sandbox
+out=$(top "$sb" "help" "")
+for command in status backup unlock revert install root tools repair install-gate; do
+    echo "$out" | grep -q "  $command" \
+        && ok "$command is listed" || bad "$command is missing from help"
+done
+out=$(top "$sb" "-h" "")
+echo "$out" | grep -q 'Usage:' && ok "-h prints usage" || bad "-h does not print usage"
+if out=$(top "$sb" "not-a-command" ""); then
+    bad "unknown command exits successfully"
+else
+    rc=$?
+    [[ "$rc" -eq 2 && "$out" == *"Usage:"* ]] \
+        && ok "unknown command exits 2 with usage" || bad "unknown command returned $rc without usage"
+fi
+if out=$(top "$sb" "install-gate status" ""); then
+    echo "$out" | grep -qE '^  \[todo\] +install_gate +[^[:space:]]' \
+        && ok "install-gate status reports the seed as todo" || bad "install-gate status omitted its todo row"
+else
+    rc=$?
+    bad "install-gate status returned $rc"
+fi
+sandbox_finish "$sb"
+
+# ---------------------------------------------------------------------------
+head_ "nl5h00x delegates the remaining commands"
+new_sandbox
+out=$(top "$sb" "backup" "" env FAKE_ADB_NO_DEVICE=1)
+[[ "$out" == *"No Android device connected"* ]] \
+    && ok "backup reaches MAKE_BACKUP.sh" || bad "backup did not reach MAKE_BACKUP.sh"
+out=$(top "$sb" "install missing.apk" "")
+[[ "$out" == *"No such file: missing.apk"* ]] \
+    && ok "install reaches INSTALL_APP.sh" || bad "install did not reach INSTALL_APP.sh"
+out=$(top "$sb" "tools" $'q\n')
+[[ "$out" == *"Reset to Default Launcher"* ]] \
+    && ok "tools reaches TOOLS.sh" || bad "tools did not reach TOOLS.sh"
+out=$(top "$sb" "repair" "" env FAKE_ADB_NO_DEVICE=1)
+[[ "$out" == *"No device on adb"* ]] \
+    && ok "repair reaches UNLOCK.sh" || bad "repair did not reach UNLOCK.sh"
+out=$(top "$sb" "root install" "")
+[[ "$out" == *"No verified backup found"* ]] \
+    && ok "root install reaches ROOT.sh" || bad "root install did not reach ROOT.sh"
+sandbox_finish "$sb"
+
+# ---------------------------------------------------------------------------
+head_ "nl5h00x status includes unlock, root and backup state"
+new_sandbox
+out=$(top "$sb" "status" "")
+[[ "$out" == *"home screen now:"* && "$out" == *"daemon_binary"* ]] \
+    && ok "both step lists are reported" || bad "unlock or root status is missing"
+echo "$out" | grep -qi 'backup.*none' \
+    && ok "missing backup is reported" || bad "missing backup state is missing"
+add_backup "$sb"
+out=$(top "$sb" "status" "")
+echo "$out" | grep -qi 'backup.*verified' \
+    && ok "verified backup is reported" || bad "verified backup state is missing"
+sandbox_finish "$sb"
+
+# ---------------------------------------------------------------------------
+head_ "nl5h00x unlock drives UNLOCK.sh --apply-all"
+new_sandbox; add_backup "$sb"
+out=$(top "$sb" "unlock --yes" "")
+[[ "$out" == *"All steps applied and verified"* ]] \
+    && ok "unlock completes" || bad "unlock did not complete"
+[[ "$(home_now "$sb")" == "$PROJECTIVY"* ]] \
+    && ok "HOME is Projectivy" || bad "HOME did not change"
+out=$(top "$sb" "revert --yes" "")
+[[ "$(home_now "$sb")" == "$STOCK"* ]] \
+    && ok "revert delegates to UNLOCK.sh" || bad "revert did not restore HOME"
+sandbox_finish "$sb"
+
+# ---------------------------------------------------------------------------
+head_ "nl5h00x root translates subcommand words"
+new_sandbox; add_backup "$sb"; install_fake_root "$sb"
+out=$(top "$sb" "root status" "")
+[[ "$out" == *"daemon_binary"* ]] \
+    && ok "root status prints step names" || bad "root status did not reach ROOT.sh"
+out=$(top "$sb" "root allow $PROJECTIVY" "")
+grep -qx "$PROJECTIVY" "$sb/state/data/adb/su-allow" \
+    && ok "root allow passes a package name" || bad "root allow failed"
+out=$(top "$sb" "root deny $PROJECTIVY" "")
+if grep -qx "$PROJECTIVY" "$sb/state/data/adb/su-allow"; then
+    bad "root deny did not remove package"
+else
+    ok "root deny passes a package name"
+fi
+sandbox_finish "$sb"
+
+# ---------------------------------------------------------------------------
+head_ "nl5h00x works through symlinks from another directory"
+new_sandbox
+ln -s "$REPO_ROOT/nl5h00x" "$sb/absolute-link"
+mkdir -p "$sb/links"
+ln -s ../absolute-link "$sb/links/relative-link"
+for link in "$sb/absolute-link" "$sb/links/relative-link"; do
+    if out=$(cd /tmp && PATH="$FAKE_ADB_DIR:$PATH" FAKE_ADB_STATE="$sb/state" \
+        APK_DIR="$sb/apks" /bin/bash "$link" status 2>&1) \
+        && [[ "$out" == *"daemon_binary"* ]]; then
+        ok "$(basename "$link") resolves the scripts directory"
+    else
+        bad "$(basename "$link") did not find its scripts directory"
+    fi
+done
+sandbox_finish "$sb"
+
+# ---------------------------------------------------------------------------
+head_ "the guided menu offers install, root and tools"
+new_sandbox
+out=$(top "$sb" "" $'q\n')
+for label in 'Install an app' 'Root for apps' 'Tools and hidden settings'; do
+    [[ "$out" == *"$label"* ]] \
+        && ok "$label appears" || bad "$label is missing"
+done
+out=$(top "$sb" "" $'5\nmissing.apk\n\nq\n')
+[[ "$out" == *"No such file: missing.apk"* ]] \
+    && ok "install choice delegates to INSTALL_APP.sh" || bad "install choice did not delegate"
+out=$(top "$sb" "" $'6\nq\n\nq\n')
+[[ "$out" == *"PROJECTOR ROOT"* ]] \
+    && ok "root choice delegates to ROOT.sh" || bad "root choice did not delegate"
+out=$(top "$sb" "" $'7\nq\n\nq\n')
+[[ "$out" == *"Tools and hidden settings"* && "$out" == *"Reset to Default Launcher"* ]] \
+    && ok "tools choice delegates to TOOLS.sh" || bad "tools choice did not delegate"
 sandbox_finish "$sb"
 
 # ---------------------------------------------------------------------------
