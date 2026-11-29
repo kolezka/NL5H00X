@@ -63,6 +63,47 @@ Live checks on 2026-11-29: both range refusals exit 3 without writing, and
 `brightness 102` (the current value) wrote and read back 102. `poll` has not
 been run against the device; only the tests cover it.
 
+## Decoded vendor.zy.power properties
+
+From disassembly of `/vendor/lib/libhitvservice.so` (SHA-256 `6c52283e...`)
+and `/vendor/etc/ZYCustom.ini` on 2026-11-29. Static reading only: none of
+these values was set on the device. All three are unset on the reference unit.
+
+**`tm.protect`**: what happens at the emergency temperature (80 °C,
+`EMERGENCY_VALUE = 80000`). Unset means `DEFAULT_PROTECT = 0`; the ini comments
+it as `0:off 1:on 2:imediately poweroff`. `RunTraditionalMode` reads it on
+each pass:
+
+| Value | Rising past 80 °C | Later falling below 70 °C (80 - 10) |
+| --- | --- | --- |
+| 0 (default) | Logs "Rising Emergency Temperature" only; light stays on | Logs, turns the light back on |
+| 1 | `setProjectionBacklight(false)`, light off | Logs "shutdown by reason thermal protection"; stops the fan if it runs, else `sys.powerctl=shutdown,thermal` |
+| 2 | Light off, then `sys.powerctl=shutdown,thermal` | As 1 |
+
+So on this unit nothing in this library turns the light off at 80 °C.
+The WTProvision overheat dialog and its delayed shutdown are a separate,
+Java-side path.
+
+**`tm.policy`**: fan curve. `RunCommon` reads it with default 0 and calls
+`updateThermalPolicy`, which logs "No Define Value" or "Illegal Value" for
+anything not in the ini table:
+
+| Value | Name | Thresholds (°C) | Fan speeds |
+| --- | --- | --- | --- |
+| 0 (default) | STANDARD | 40, 50, 60 | 500, 750, 1000 |
+| 1 | COOLING | 30, 55, 60 | 500, 750, 1000 |
+| 2 | QUIET | -5, 20, 45, 70, 75 | 100, 250, 500, 750, 1000 |
+| 3 | FAST | 10, 35, 60, 65 | 250, 500, 750, 1000 |
+| 4 | NONE | none | none |
+
+`NONE` has no curve, so it has to be treated as "fan not driven by
+temperature". QUIET reaches full speed only at 75 °C, the warning level.
+
+**`llc.mode`**: LED light cycler pattern, read with default 0 and passed to
+`updateLedLightMode`, which sets on/off periods through `LedLight::setAttr`.
+The ini disables the module (`LED_LIGHT_CYCLER = N`), so the value has no
+effect here. The mode numbers are not mapped to names.
+
 ## Not controlled
 
 The library reads about 30 `vendor.zy.power.*` properties. `tm.temp`,
@@ -71,6 +112,6 @@ The library reads about 30 `vendor.zy.power.*` properties. `tm.temp`,
 `RunCommon()`, all through `property_get_int32` on each pass of the loop. The
 meaning of each numeric value is not decoded yet. The vendor code warns about
 "disable fan with Backlight on". There is deliberately no setter for
-`tm.temp`, `tm.enable`, `tm.policy`, `tm.protect` or `llc.mode`: the first two
-would blind or disable fan control, and the values of the others are not
-decoded.
+`tm.temp`, `tm.enable`, `tm.policy`, `tm.protect` or `llc.mode` yet: the first
+two would blind or disable fan control. The other three are decoded above;
+whether to add setters for them is still open.
