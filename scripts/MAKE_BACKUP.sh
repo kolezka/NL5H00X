@@ -83,76 +83,65 @@ backup_app_data() {
     fi
 }
 
-backup_partition() {
-    local partition="$1"
-    local output_file="$2"
-    local description="$3"
-
+backup_partition() (
+    local output_file="$1" description="$2"
+    shift 2
+    local partition expected='' digest='' saved partial dd_out pull_error pulled
     print_status "Backing up $description..."
+    for partition in "$@"; do
+        expected=$(adb_root_exec "blockdev --getsize64 $partition" | tr -d ' \r\n') || continue
+        if [[ "$expected" =~ ^[1-9][0-9]*$ ]]; then
+            digest=$(remote_sha256 "$partition") || digest=''
+            [[ -n "$digest" ]] && break
+        fi
+    done
 
-    local expected
-    expected=$(adb_root_exec "blockdev --getsize64 $partition" | tr -d ' \r\n')
-    if ! [[ "$expected" =~ ^[0-9]+$ ]] || [[ "$expected" -eq 0 ]]; then
-        print_error "$description: could not determine partition size"
-        return 1
-    fi
-
-    # A resumed run used to re-pull every partition from scratch: 1.93 GB and
-    # about three minutes of the system partition, each time, for a file
-    # already sitting complete on disk. Skip it when what is there is provably
-    # this partition -- right length AND a matching tail, since length alone
-    # cannot tell one 1.93 GB file from another.
-    local have
-    have=$(local_size "$output_file")
-    if [[ "$have" -eq "$expected" && "$expected" -ge 1048576 ]]; then
-        local probe_mb=$(( expected / 1048576 - 1 ))
-        adb_root_stream_watched "dd if=$partition bs=1048576 skip=$probe_mb count=1" "$output_file.probe" 20 || true
-        dd if="$output_file" of="$output_file.tail" bs=1048576 skip="$probe_mb" count=1 2>/dev/null
-        local dev_md5 loc_md5
-        dev_md5=$(local_md5 "$output_file.probe"); loc_md5=$(local_md5 "$output_file.tail")
-        rm -f "$output_file.probe" "$output_file.tail"
-        if [[ -n "$dev_md5" && "$dev_md5" == "$loc_md5" ]]; then
-            print_success "$description already present and verified ($(human_size "$have"))"
+    if [[ -f "$output_file" ]]; then
+        if [[ -n "$digest" && "$(local_size "$output_file")" == "$expected" && "$(local_sha256 "$output_file")" == "$digest" ]]; then
+            print_success "$description already present and verified ($(human_size "$expected"))"
             return 0
         fi
-        print_warning "$description: existing file is the right size but does not match the device - re-pulling"
+        # A previous release called the bootloader boot.img. Keep the bytes,
+        # but never leave an unverified image under a restore filename.
+        saved=$(mktemp "$output_file.unverified.XXXXXX") || return 1
+        mv "$output_file" "$saved" || return 1
+        print_warning "$description: existing file is unverified or does not match the device; kept as $saved"
     fi
-
-    local dd_out
-    if ! dd_out=$(adb_root_exec "dd if=$partition of=/sdcard/temp_backup.img bs=$DD_BLOCK_SIZE"); then
-        print_error "$description: dd failed on device"
-        [[ -n "$dd_out" ]] && echo "$dd_out" >&2
-        adb shell "rm -f /sdcard/temp_backup.img" >/dev/null 2>&1
+    if [[ -z "$digest" ]]; then
+        print_error "$description: could not read size and SHA-256 from $*"
         return 1
     fi
 
+    partial=$(mktemp "$output_file.partial.XXXXXX") || return 1
+    trap 'rm -f "$partial"; adb_root_exec "rm -f /sdcard/temp_backup.img" >/dev/null || print_warning "Could not remove /sdcard/temp_backup.img"' EXIT
+    if ! dd_out=$(adb_root_exec "dd if=$partition of=/sdcard/temp_backup.img bs=$DD_BLOCK_SIZE"); then
+        print_error "$description: dd failed on device: $dd_out"
+        return 1
+    fi
     local remote_size
     remote_size=$(adb_remote_size /sdcard/temp_backup.img)
-    if [[ "$remote_size" -ne "$expected" ]]; then
+    if [[ "$remote_size" != "$expected" ]]; then
         print_error "$description: device copy is $remote_size bytes, expected $expected"
-        adb shell "rm -f /sdcard/temp_backup.img" >/dev/null 2>&1
         return 1
     fi
 
     print_status "Pulling from device ($remote_size bytes)..."
-    if ! adb pull /sdcard/temp_backup.img "$output_file" >/dev/null 2>&1; then
-        print_error "$description: pull failed"
-        adb shell "rm -f /sdcard/temp_backup.img" >/dev/null 2>&1
-        return 1
+    if ! pull_error=$(adb pull /sdcard/temp_backup.img "$partial" 2>&1); then
+        print_warning "$description: pull failed: $pull_error; retrying via exec-out"
+        adb_root_stream_watched "cat /sdcard/temp_backup.img" "$partial" "$STREAM_STALL_SECS" || return 1
     fi
-
-    local pulled
-    pulled=$(local_size "$output_file")
-    if [[ "$pulled" -ne "$expected" ]]; then
+    pulled=$(local_size "$partial")
+    if [[ "$pulled" != "$expected" ]]; then
         print_error "$description: pulled $pulled bytes, expected $expected"
-        adb shell "rm -f /sdcard/temp_backup.img" >/dev/null 2>&1
         return 1
     fi
-
-    adb shell "rm -f /sdcard/temp_backup.img" >/dev/null 2>&1
+    if [[ "$(local_sha256 "$partial")" != "$digest" ]]; then
+        print_error "$description: SHA-256 does not match $partition"
+        return 1
+    fi
+    mv "$partial" "$output_file" || return 1
     print_success "$description backed up ($(human_size "$pulled"))"
-    return 0
-}
+)
 
 # Stream the image in bounded blocks rather than one long transfer.
 #
@@ -622,8 +611,9 @@ main() {
 
     # Phase 3: Critical partitions
     print_section "PARTITION BACKUPS"
-    backup_partition "/dev/block/mmcblk0p1" "boot.img" "boot partition" || true
-    backup_partition "/dev/block/mmcblk0p20" "system.img" "system partition" || true
+    backup_partition boot.img "boot partition" /dev/block/by-name/boot \
+        /dev/block/platform/soc/f9830000.emmc/by-name/boot || true
+    backup_partition system.img "system partition" /dev/block/mmcblk0p20 || true
 
     # Phase 4: Full device backup
     print_section "FULL DEVICE BACKUP"

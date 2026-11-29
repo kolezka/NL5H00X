@@ -67,6 +67,16 @@ FAKE_SU_CAN_ELEVATE="${FAKE_SU_CAN_ELEVATE:-}"
 # Set when the caller has run privtest with NO_NEW_PRIVS, like an app process.
 FAKE_SU_NO_NEW_PRIVS="${FAKE_SU_NO_NEW_PRIVS:-0}"
 
+# Legacy fixtures share one block file. An explicit partition tree models
+# named aliases, different contents and absent partitions without that fallback.
+block_source() {
+    if [[ "$1" != /dev/block/mmcblk0 && -d "$STATE/partitions" ]]; then
+        printf '%s/%s\n' "$STATE/partitions" "${1#/dev/block/}"
+    else
+        printf '%s\n' "$STATE/blockdev"
+    fi
+}
+
 file_md5() {
     if [[ -x /sbin/md5 ]]; then
         /sbin/md5 -q "$1"
@@ -705,8 +715,11 @@ run_remote() {
 
     case "$cmd" in
         "blockdev --getsize64 "*)
-            stat -f%z "$STATE/blockdev" 2>/dev/null || stat -c%s "$STATE/blockdev"
-            return 0
+            local block
+            block=$(block_source "${cmd#blockdev --getsize64 }")
+            [[ -f "$block" ]] || return 1
+            stat -Lf%z "$block" 2>/dev/null || stat -Lc%s "$block"
+            return $?
             ;;
         "cat /proc/partitions")
             local sz
@@ -797,6 +810,7 @@ run_remote() {
         # not gated behind a characterization-only knob.
         "sha256sum "*)
             local path="${cmd#sha256sum }" local_path="${STATE}${cmd#sha256sum }" digest
+            [[ "$path" != /dev/block/* ]] || local_path=$(block_source "$path")
             if [[ ! -f "$local_path" ]]; then
                 echo "sha256sum: $path: No such file or directory" >&2
                 return 1
@@ -879,8 +893,7 @@ run_dd() {
     # Map device paths onto the state dir.
     local src dst
     case "$if_" in
-        /dev/block/mmcblk0) src="$STATE/blockdev" ;;
-        /dev/block/*)       src="$STATE/blockdev" ;;  # partitions: same backing file
+        /dev/block/*)       src=$(block_source "$if_") ;;
         *)                  src="${STATE}${if_}" ;;
     esac
 
@@ -1034,7 +1047,15 @@ case "$subcmd" in
             echo "adb: error: remote object '$remote' does not exist" >&2
             exit 1
         fi
-        cp "${STATE}${remote}" "$local_dst"
+        if [[ "$remote" == "${FAKE_ADB_PULL_FAIL_TARGET:-}" ]]; then
+            printf 'partial transfer' > "$local_dst"
+            echo "adb: simulated pull failure: $remote" >&2
+            exit 1
+        fi
+        cp "${STATE}${remote}" "$local_dst" || exit 1
+        if [[ "$remote" == "${FAKE_ADB_PULL_CORRUPT_TARGET:-}" ]]; then
+            printf '!' | dd of="$local_dst" bs=1 count=1 conv=notrunc 2>/dev/null || exit 1
+        fi
         exit 0
         ;;
 

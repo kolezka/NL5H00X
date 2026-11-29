@@ -19,40 +19,35 @@ scripts/INSTALL_GATE.sh:24:The change takes effect after a restart: adb reboot
 scripts/INSTALL_GATE.sh:52:                echo "It changes /system/build.prop and takes effect after a restart: adb reboot"
 scripts/INSTALL_GATE.sh:59:            echo "takes effect after a restart: adb reboot"
 scripts/INSTALL_GATE.sh:71:            echo "takes effect after a restart: adb reboot"
-scripts/MAKE_BACKUP.sh:125:        adb shell "rm -f /sdcard/temp_backup.img" >/dev/null 2>&1
-scripts/MAKE_BACKUP.sh:133:        adb shell "rm -f /sdcard/temp_backup.img" >/dev/null 2>&1
-scripts/MAKE_BACKUP.sh:138:    if ! adb pull /sdcard/temp_backup.img "$output_file" >/dev/null 2>&1; then
-scripts/MAKE_BACKUP.sh:140:        adb shell "rm -f /sdcard/temp_backup.img" >/dev/null 2>&1
-scripts/MAKE_BACKUP.sh:148:        adb shell "rm -f /sdcard/temp_backup.img" >/dev/null 2>&1
-scripts/MAKE_BACKUP.sh:152:    adb shell "rm -f /sdcard/temp_backup.img" >/dev/null 2>&1
-scripts/MAKE_BACKUP.sh:281:            adb shell "rm -f /sdcard/chunk.img" >/dev/null 2>&1
-scripts/MAKE_BACKUP.sh:290:            adb shell "rm -f /sdcard/chunk.img" >/dev/null 2>&1
-scripts/MAKE_BACKUP.sh:294:        if ! adb pull /sdcard/chunk.img "$chunk_file" >/dev/null 2>&1; then
-scripts/MAKE_BACKUP.sh:296:            adb shell "rm -f /sdcard/chunk.img" >/dev/null 2>&1
-scripts/MAKE_BACKUP.sh:304:            adb shell "rm -f /sdcard/chunk.img" >/dev/null 2>&1
-scripts/MAKE_BACKUP.sh:308:        adb shell "rm -f /sdcard/chunk.img" >/dev/null 2>&1
-scripts/MAKE_BACKUP.sh:359:        adb shell "rm -f /sdcard/full_backup.img" >/dev/null 2>&1
-scripts/MAKE_BACKUP.sh:367:        adb shell "rm -f /sdcard/full_backup.img" >/dev/null 2>&1
-scripts/MAKE_BACKUP.sh:372:    if ! adb pull /sdcard/full_backup.img full-system-backup.img >/dev/null 2>&1; then
-scripts/MAKE_BACKUP.sh:384:    adb shell "rm -f /sdcard/full_backup.img" >/dev/null 2>&1
-scripts/MAKE_BACKUP.sh:405:# Run a command as root and return its TRUE remote exit status. `adb shell`
+scripts/MAKE_BACKUP.sh:129:    if ! pull_error=$(adb pull /sdcard/temp_backup.img "$partial" 2>&1); then
+scripts/MAKE_BACKUP.sh:270:            adb shell "rm -f /sdcard/chunk.img" >/dev/null 2>&1
+scripts/MAKE_BACKUP.sh:279:            adb shell "rm -f /sdcard/chunk.img" >/dev/null 2>&1
+scripts/MAKE_BACKUP.sh:283:        if ! adb pull /sdcard/chunk.img "$chunk_file" >/dev/null 2>&1; then
+scripts/MAKE_BACKUP.sh:285:            adb shell "rm -f /sdcard/chunk.img" >/dev/null 2>&1
+scripts/MAKE_BACKUP.sh:293:            adb shell "rm -f /sdcard/chunk.img" >/dev/null 2>&1
+scripts/MAKE_BACKUP.sh:297:        adb shell "rm -f /sdcard/chunk.img" >/dev/null 2>&1
+scripts/MAKE_BACKUP.sh:348:        adb shell "rm -f /sdcard/full_backup.img" >/dev/null 2>&1
+scripts/MAKE_BACKUP.sh:356:        adb shell "rm -f /sdcard/full_backup.img" >/dev/null 2>&1
+scripts/MAKE_BACKUP.sh:361:    if ! adb pull /sdcard/full_backup.img full-system-backup.img >/dev/null 2>&1; then
+scripts/MAKE_BACKUP.sh:373:    adb shell "rm -f /sdcard/full_backup.img" >/dev/null 2>&1
+scripts/MAKE_BACKUP.sh:394:# Run a command as root and return its TRUE remote exit status. `adb shell`
+scripts/MAKE_BACKUP.sh:400:    raw=$(adb shell "su -c '$1' 2>&1; echo __RC__=\$?" 2>/dev/null | tr -d '\r')
 scripts/MAKE_BACKUP.sh:40:    adb shell df /sdcard/ 2>/dev/null | tail -1 | awk '{print $4 * 1024}'
-scripts/MAKE_BACKUP.sh:411:    raw=$(adb shell "su -c '$1' 2>&1; echo __RC__=\$?" 2>/dev/null | tr -d '\r')
-scripts/MAKE_BACKUP.sh:442:        out=$(adb shell cmd package set-home-activity "$HOME_COMP" 2>&1 | tr -d '\r')
-scripts/MAKE_BACKUP.sh:451:        if adb restore complete-app-backup.ab; then
-scripts/MAKE_BACKUP.sh:454:            fail "adb restore failed (exit $?)"
-scripts/MAKE_BACKUP.sh:467:        adb push system.img /sdcard/ || fail "Push to /sdcard failed"
-scripts/MAKE_BACKUP.sh:469:            adb shell rm -f /sdcard/system.img
-scripts/MAKE_BACKUP.sh:472:            adb shell rm -f /sdcard/system.img
+scripts/MAKE_BACKUP.sh:431:        out=$(adb shell cmd package set-home-activity "$HOME_COMP" 2>&1 | tr -d '\r')
+scripts/MAKE_BACKUP.sh:440:        if adb restore complete-app-backup.ab; then
+scripts/MAKE_BACKUP.sh:443:            fail "adb restore failed (exit $?)"
+scripts/MAKE_BACKUP.sh:456:        adb push system.img /sdcard/ || fail "Push to /sdcard failed"
+scripts/MAKE_BACKUP.sh:458:            adb shell rm -f /sdcard/system.img
+scripts/MAKE_BACKUP.sh:461:            adb shell rm -f /sdcard/system.img
 scripts/MAKE_BACKUP.sh:47:    adb shell getprop > system-properties.txt
-scripts/MAKE_BACKUP.sh:505:        if adb push full-system-backup.img /sdcard/; then
-scripts/MAKE_BACKUP.sh:507:            adb shell rm -f /sdcard/full-system-backup.img
-scripts/MAKE_BACKUP.sh:510:            cat full-system-backup.img | adb shell "su -c 'dd of=/dev/block/mmcblk0 bs=1048576'; echo __RC__=\$?" > restore-stream.out 2>&1
-scripts/MAKE_BACKUP.sh:516:        adb reboot
+scripts/MAKE_BACKUP.sh:494:        if adb push full-system-backup.img /sdcard/; then
+scripts/MAKE_BACKUP.sh:496:            adb shell rm -f /sdcard/full-system-backup.img
+scripts/MAKE_BACKUP.sh:499:            cat full-system-backup.img | adb shell "su -c 'dd of=/dev/block/mmcblk0 bs=1048576'; echo __RC__=\$?" > restore-stream.out 2>&1
+scripts/MAKE_BACKUP.sh:505:        adb reboot
+scripts/MAKE_BACKUP.sh:517:out=$(adb shell cmd package set-home-activity com.newlink.hisilauncher 2>&1 | tr -d '\r')
 scripts/MAKE_BACKUP.sh:51:    adb shell pm list packages -f > installed-packages.txt
-scripts/MAKE_BACKUP.sh:528:out=$(adb shell cmd package set-home-activity com.newlink.hisilauncher 2>&1 | tr -d '\r')
+scripts/MAKE_BACKUP.sh:522:adb shell am start -a android.intent.action.MAIN -c android.intent.category.HOME
 scripts/MAKE_BACKUP.sh:52:    adb shell pm list packages -e > enabled-packages.txt
-scripts/MAKE_BACKUP.sh:533:adb shell am start -a android.intent.action.MAIN -c android.intent.category.HOME
 scripts/MAKE_BACKUP.sh:53:    adb shell pm list packages -d > disabled-packages.txt
 scripts/MAKE_BACKUP.sh:57:    adb shell "su -c 'cat /proc/partitions'" > partition-info.txt 2>/dev/null || \
 scripts/MAKE_BACKUP.sh:58:        adb shell "echo 'cat /proc/partitions' | su" > partition-info.txt 2>/dev/null
@@ -122,21 +117,21 @@ scripts/lib/steps.sh:6:    model=$(adb shell getprop ro.product.model 2>/dev/nul
 scripts/lib/steps.sh:7:    device=$(adb shell getprop ro.product.device 2>/dev/null | tr -d ' \r\n')
 scripts/lib/steps.sh:98:    if ! adb reboot >/dev/null 2>&1; then
 scripts/lib/steps.sh:99:        print_error "adb reboot failed. Restart the projector by hand, then run the same command again; the marker $RESUME_FILE keeps the place."
-scripts/lib/unlock.sh:1011:# The commands that fix it from a serial console, printed when adb is gone.
-scripts/lib/unlock.sh:1046:    if ! adb devices 2>/dev/null | grep -q "device$"; then
+scripts/lib/unlock.sh:1032:    if ! adb devices 2>/dev/null | grep -q "device$"; then
 scripts/lib/unlock.sh:14:#   value back off the device. `adb shell ... || true` is how you end up telling
-scripts/lib/unlock.sh:277:    if ! adb push "$tmp" "$WTPROV_STAGED_SHA" >/dev/null 2>&1 \
-scripts/lib/unlock.sh:325:            # Outer single quotes: adb shell joins its arguments, so host-side
-scripts/lib/unlock.sh:327:            print_error "  adb shell 'su 0 sh -c \"$aside\"'"
-scripts/lib/unlock.sh:380:    if ! adb push "$tmp/new.xml" "$WTPROV_STAGED" >/dev/null 2>&1 \
-scripts/lib/unlock.sh:608:# On this projector it does not work. Every install path -- adb install,
-scripts/lib/unlock.sh:629:    out=$(adb install -r "$apk" 2>&1)
-scripts/lib/unlock.sh:635:    # Staged through /data/local/tmp on purpose. `adb push` runs as the shell
-scripts/lib/unlock.sh:638:    # `adb root` is unavailable, which is every Magisk-rooted one.
-scripts/lib/unlock.sh:644:    if ! adb push "$apk" "$staged" >/dev/null 2>&1; then
-scripts/lib/unlock.sh:695:        print_error "  adb shell 'su 0 sh -c \"mount -o remount,rw $mp && $undo; mount -o remount,ro $mp\"'"
-scripts/lib/unlock.sh:926:    adb push "$tmp" "$sidecar" >/dev/null 2>&1
-MATCHED_LINES 133
+scripts/lib/unlock.sh:263:    if ! adb push "$tmp" "$WTPROV_STAGED_SHA" >/dev/null 2>&1 \
+scripts/lib/unlock.sh:311:            # Outer single quotes: adb shell joins its arguments, so host-side
+scripts/lib/unlock.sh:313:            print_error "  adb shell 'su 0 sh -c \"$aside\"'"
+scripts/lib/unlock.sh:366:    if ! adb push "$tmp/new.xml" "$WTPROV_STAGED" >/dev/null 2>&1 \
+scripts/lib/unlock.sh:594:# On this projector it does not work. Every install path -- adb install,
+scripts/lib/unlock.sh:615:    out=$(adb install -r "$apk" 2>&1)
+scripts/lib/unlock.sh:621:    # Staged through /data/local/tmp on purpose. `adb push` runs as the shell
+scripts/lib/unlock.sh:624:    # `adb root` is unavailable, which is every Magisk-rooted one.
+scripts/lib/unlock.sh:630:    if ! adb push "$apk" "$staged" >/dev/null 2>&1; then
+scripts/lib/unlock.sh:681:        print_error "  adb shell 'su 0 sh -c \"mount -o remount,rw $mp && $undo; mount -o remount,ro $mp\"'"
+scripts/lib/unlock.sh:912:    adb push "$tmp" "$sidecar" >/dev/null 2>&1
+scripts/lib/unlock.sh:997:# The commands that fix it from a serial console, printed when adb is gone.
+MATCHED_LINES 128
 
 COMMAND rg -n '/adb|\$\{?ADB|command -v adb|which adb' scripts/
 scripts/lib/common.sh:60:    if ! command -v adb &>/dev/null; then
