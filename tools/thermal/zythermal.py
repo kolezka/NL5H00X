@@ -98,6 +98,28 @@ def parse_fan_log(text):
     return fans
 
 
+OVERRIDE_PROPS = ("vendor.zy.power.tm.temp", "vendor.zy.power.tm.policy",
+                  "vendor.zy.power.tm.protect")
+
+
+def parse_overrides(text):
+    """Set values of the properties the thermal loop reads at runtime.
+
+    Thermistor::getTemperature() returns property_get_int32(tm.temp, measured),
+    so a set tm.temp replaces the measured temperature.
+    """
+    # One getprop line per property; an unset property prints an empty line.
+    vals = text.replace("\r", "").split("\n")
+    if vals and vals[0] == "":
+        vals = vals[1:]  # newline after the section separator
+    if vals and vals[-1] == "":
+        vals = vals[:-1]  # newline that ends the last getprop
+    if len(vals) != len(OVERRIDE_PROPS):
+        raise ReadError("override section has %d lines, expected %d"
+                        % (len(vals), len(OVERRIDE_PROPS)))
+    return {k: v.strip() for k, v in zip(OVERRIDE_PROPS, vals) if v.strip()}
+
+
 def classify(temp_c):
     if temp_c >= EMERGENCY_C:
         return "EMERGENCY"
@@ -145,9 +167,11 @@ def read_status(adb):
         "getprop vendor.zy.power.tm.enable",
         "settings get system screen_brightness",
         "logcat -d -s ZYPowerManager:V | tail -n 200",
-    ]) % ((sep,) * 4))
+        "getprop vendor.zy.power.tm.temp; getprop vendor.zy.power.tm.policy; "
+        "getprop vendor.zy.power.tm.protect",
+    ]) % ((sep,) * 5))
     parts = out.split(sep)
-    if len(parts) != 5:
+    if len(parts) != 6:
         raise ReadError("unexpected shell output: %d sections" % len(parts))
     model = parts[0].strip()
     if model != EXPECTED_MODEL:
@@ -160,6 +184,7 @@ def read_status(adb):
         "thermal_management": parse_bool_prop("vendor.zy.power.tm.enable", parts[2]),
         "brightness": parse_int("screen_brightness", parts[3]),
         "fans": parse_fan_log(parts[4]),
+        "overrides": parse_overrides(parts[5]),
     }
 
 
@@ -171,6 +196,10 @@ def format_status(s):
         "thermal management %s" % ("on" if s["thermal_management"] else "OFF"),
         "brightness         %d/255" % s["brightness"],
     ]
+    for k, v in sorted(s["overrides"].items()):
+        lines.append("OVERRIDE           %s=%s" % (k, v))
+    if "vendor.zy.power.tm.temp" in s["overrides"]:
+        lines.append("WARNING            tm.temp replaces the measured temperature")
     for idx in sorted(s["fans"]):
         f = s["fans"][idx]
         lines.append("fan %d              duty %d, max_speed %s, abnormal %s"

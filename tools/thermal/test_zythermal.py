@@ -17,8 +17,9 @@ LOG = """\
 SEP = "__ZYTHERMAL_SEP__"
 
 
-def shell_output(model="NL5H00X_TP", temp="55.1℃ ", tm="true", bl="102", log=LOG):
-    return ("\n%s\n" % SEP).join([model, temp, tm, bl, log])
+def shell_output(model="NL5H00X_TP", temp="55.1℃ ", tm="true", bl="102", log=LOG,
+                 ov="\n\n\n"):
+    return ("\n%s\n" % SEP).join([model, temp, tm, bl, log, ov])
 
 
 class FakeAdb:
@@ -80,6 +81,20 @@ class ReadStatus(unittest.TestCase):
     def test_missing_brightness_is_error(self):
         with self.assertRaisesRegex(z.ReadError, "screen_brightness is empty"):
             z.read_status(FakeAdb(shell_output(bl="null")))
+
+
+class Overrides(unittest.TestCase):
+    def test_none_set(self):
+        self.assertEqual(z.read_status(FakeAdb(shell_output()))["overrides"], {})
+
+    def test_temp_override_reported(self):
+        s = z.read_status(FakeAdb(shell_output(ov="40\n\n\n")))
+        self.assertEqual(s["overrides"], {"vendor.zy.power.tm.temp": "40"})
+        self.assertIn("replaces the measured temperature", z.format_status(s))
+
+    def test_truncated_section_is_error(self):
+        with self.assertRaisesRegex(z.ReadError, "override section"):
+            z.read_status(FakeAdb(shell_output(ov="40\n")))
 
 
 class MainExitCodes(unittest.TestCase):

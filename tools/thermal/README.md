@@ -31,14 +31,22 @@ nodes, so the log is the only fan telemetry. Duty is the raw PWM value the
 loop set, not RPM. A value that is missing or malformed exits 1 with a message,
 never a blank or zero reading.
 
+The tool also prints any set value of `vendor.zy.power.tm.temp`,
+`tm.policy` or `tm.protect`. Disassembly of `Thermistor::getTemperature()`
+shows its last step is `property_get_int32("vendor.zy.power.tm.temp",
+measured)`, so a set `tm.temp` replaces the measured temperature for the whole
+thermal loop. On the reference unit on 2026-11-29 all three were unset.
+
 Exit codes: 0 ok, 1 missing or malformed value, 2 device unreachable or wrong
 model.
 
 ## No control yet
 
-The library reads about 30 `vendor.zy.power.*` properties (`tm.*`, `fc.*`,
-`llc.*`, `aks.*`, `btc.*`). What each value means and whether the service
-re-reads them at runtime is not verified. The vendor code warns about
+The library reads about 30 `vendor.zy.power.*` properties. `tm.temp`,
+`tm.reset` and `tm.loglevel` are read inside `Thermistor::getTemperature()`,
+`tm.protect` and `tm.policy` inside `ZYPowerManager::RunTraditionalMode()` and
+`RunCommon()`, all through `property_get_int32` on each pass of the loop. The
+meaning of each numeric value is not decoded yet. The vendor code warns about
 "disable fan with Backlight on". Control commands will be added only after
 those handlers are disassembled, and each will refuse above the warning
 temperature and read its change back.
