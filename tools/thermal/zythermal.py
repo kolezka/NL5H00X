@@ -9,6 +9,8 @@ only after a guard reading passes, and read the value back.
   zythermal.py watch [-i SEC]    repeat the reading until Ctrl-C
   zythermal.py brightness N      settings screen_brightness, 10..255, no root
   zythermal.py poll MS|default   vendor.zy.power.ptms, 10..10000 ms, needs su 0
+  zythermal.py policy N|default  vendor.zy.power.tm.policy, fan curve 0..3, su 0
+  zythermal.py protect N|default vendor.zy.power.tm.protect, 1 or 2, su 0
 
 The fan and thermal loop runs in vendor.hisilicon.hardware.hwtvmw@1.0-service
 (ZYPowerManager in /vendor/lib/libhitvservice.so). Its log lines are the only
@@ -54,6 +56,11 @@ BRIGHTNESS_MIN, BRIGHTNESS_MAX = 10, 255
 # ZYPowerManager::updatePollingTimeMs(int) rejects values below 10 and above
 # 10000; RunCommon reads vendor.zy.power.ptms with default 40.
 POLL_MIN, POLL_MAX, POLL_DEFAULT = 10, 10000, 40
+# ZYCustom.ini [ThermalPolicy] types. 4 (NONE) has no curve, so it is refused.
+POLICIES = {0: "STANDARD", 1: "COOLING", 2: "QUIET", 3: "FAST"}
+# tm.protect at the 80 °C emergency level: 1 light off, 2 light off and
+# shutdown. 0 (log only) is the default and is reached with "default".
+PROTECT = {1: "light off at 80 °C", 2: "light off and shutdown at 80 °C"}
 
 
 def parse_temp(raw):
@@ -228,21 +235,48 @@ def set_brightness(adb, value):
     return before, after
 
 
+def _set_vendor_prop(adb, name, value):
+    """Guarded root setprop with read-back. value None clears the property."""
+    s = read_status(adb)
+    guard(s)
+    before = adb.shell("getprop %s" % name).strip()
+    text = "" if value is None else str(value)
+    out = adb.shell("su 0 setprop %s '%s'; echo __RC__=$?" % (name, text))
+    if "__RC__=0" not in out:
+        raise GuardError("setprop failed: %s" % out.strip())
+    after = adb.shell("getprop %s" % name).strip()
+    if after != text:
+        raise GuardError("read-back %s=%r, expected %r" % (name, after, text))
+    return before, after
+
+
 def set_poll(adb, value):
     """value None restores the default by clearing the property."""
     if value is not None and not POLL_MIN <= value <= POLL_MAX:
         raise GuardError("poll %d ms outside %d..%d" % (value, POLL_MIN, POLL_MAX))
-    s = read_status(adb)
-    guard(s)
-    before = adb.shell("getprop vendor.zy.power.ptms").strip()
-    text = "" if value is None else str(value)
-    out = adb.shell("su 0 setprop vendor.zy.power.ptms '%s'; echo __RC__=$?" % text)
-    if "__RC__=0" not in out:
-        raise GuardError("setprop failed: %s" % out.strip())
-    after = adb.shell("getprop vendor.zy.power.ptms").strip()
-    if after != text:
-        raise GuardError("read-back vendor.zy.power.ptms=%r, expected %r" % (after, text))
-    return before, after
+    return _set_vendor_prop(adb, "vendor.zy.power.ptms", value)
+
+
+def set_policy(adb, value):
+    if value is not None and value not in POLICIES:
+        raise GuardError("policy %d not one of %s (4 NONE has no fan curve)"
+                         % (value, sorted(POLICIES)))
+    return _set_vendor_prop(adb, "vendor.zy.power.tm.policy", value)
+
+
+def set_protect(adb, value):
+    if value is not None and value not in PROTECT:
+        raise GuardError("protect %d not one of %s; use 'default' for 0" % (value, sorted(PROTECT)))
+    return _set_vendor_prop(adb, "vendor.zy.power.tm.protect", value)
+
+
+def parse_value_arg(text):
+    if text == "default":
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        raise GuardError("value %r is not a number or 'default'" % text)
 
 
 def format_status(s):
@@ -276,6 +310,10 @@ def main(argv=None):
     br.add_argument("value", type=int)
     po = sub.add_parser("poll")
     po.add_argument("value", help="milliseconds, or 'default' for %d" % POLL_DEFAULT)
+    pl = sub.add_parser("policy")
+    pl.add_argument("value", help="0 STANDARD, 1 COOLING, 2 QUIET, 3 FAST, or 'default'")
+    pr = sub.add_parser("protect")
+    pr.add_argument("value", help="1 light off, 2 light off and shutdown, or 'default'")
     args = ap.parse_args(argv)
 
     adb = Adb(args.target)
@@ -288,16 +326,15 @@ def main(argv=None):
             before, after = set_brightness(adb, args.value)
             print("screen_brightness %d -> %d" % (before, after))
             return 0
-        if args.cmd == "poll":
-            if args.value == "default":
-                value = None
-            else:
-                try:
-                    value = int(args.value)
-                except ValueError:
-                    raise GuardError("poll value %r is not a number or 'default'" % args.value)
-            before, after = set_poll(adb, value)
-            print("vendor.zy.power.ptms %r -> %r (unset = %d ms)" % (before, after, POLL_DEFAULT))
+        if args.cmd in ("poll", "policy", "protect"):
+            value = parse_value_arg(args.value)
+            setter, name, unset = {
+                "poll": (set_poll, "vendor.zy.power.ptms", "%d ms" % POLL_DEFAULT),
+                "policy": (set_policy, "vendor.zy.power.tm.policy", "0 STANDARD"),
+                "protect": (set_protect, "vendor.zy.power.tm.protect", "0 log only"),
+            }[args.cmd]
+            before, after = setter(adb, value)
+            print("%s %r -> %r (unset = %s)" % (name, before, after, unset))
             return 0
         while True:
             s = read_status(adb)

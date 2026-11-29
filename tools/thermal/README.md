@@ -1,8 +1,8 @@
 # Thermal CLI
 
 `zythermal.py` reads the light-source temperature, the fan state and the
-brightness over adb. `status` and `watch` are read-only. `brightness` and
-`poll` each write one value, only after a guard reading passes, and then read
+brightness over adb. `status` and `watch` are read-only. `brightness`, `poll`,
+`policy` and `protect` each write one value, only after a guard reading passes, and then read
 it back.
 
 ```sh
@@ -12,6 +12,9 @@ python3 tools/thermal/zythermal.py watch -i 5      # repeat until Ctrl-C
 python3 tools/thermal/zythermal.py brightness 150  # 10..255, no root
 python3 tools/thermal/zythermal.py poll 200        # thermal loop period, ms, su 0
 python3 tools/thermal/zythermal.py poll default    # clear, back to 40 ms
+python3 tools/thermal/zythermal.py policy 1        # fan curve 0..3, su 0
+python3 tools/thermal/zythermal.py protect 1       # light off at 80 °C, su 0
+python3 tools/thermal/zythermal.py protect default # back to 0, log only
 python3 tools/thermal/test_zythermal.py            # tests, no device
 ```
 
@@ -55,13 +58,22 @@ reporting `bAbnormal=1`. Values outside the range are refused before any read.
 | --- | --- | --- | --- |
 | `brightness N` | `settings put system screen_brightness N` | 10..255 | `dumpsys power` setting minimum and maximum on this unit |
 | `poll MS` | `su 0 setprop vendor.zy.power.ptms MS` | 10..10000 | `ZYPowerManager::updatePollingTimeMs(int)` rejects values outside it; `RunCommon` reads the property with default 40 |
+| `policy N` | `su 0 setprop vendor.zy.power.tm.policy N` | 0..3 | ini policy types; 4 NONE has no curve and is refused |
+| `protect N` | `su 0 setprop vendor.zy.power.tm.protect N` | 1, 2 | 0 is the default, reached with `protect default` |
+
+`poll`, `policy` and `protect` also accept `default`, which clears the
+property so the library falls back to its own default (40 ms, STANDARD, log
+only). A runtime property does not survive a reboot unless something sets it
+again; these are not `persist.` properties.
 
 `poll` changes how often the thermal loop runs. A longer period means the fan
 reacts later to a temperature change, so keep it near the default.
 
 Live checks on 2026-11-29: both range refusals exit 3 without writing, and
-`brightness 102` (the current value) wrote and read back 102. `poll` has not
-been run against the device; only the tests cover it.
+`brightness 102` (the current value) wrote and read back 102. `policy 4`, `protect 0` and
+`protect x` were refused with exit 3 and the properties stayed unset. `poll`,
+`policy` and `protect` have not written to the device; only the tests cover
+the write path.
 
 ## Decoded vendor.zy.power properties
 
@@ -112,6 +124,5 @@ The library reads about 30 `vendor.zy.power.*` properties. `tm.temp`,
 `RunCommon()`, all through `property_get_int32` on each pass of the loop. The
 meaning of each numeric value is not decoded yet. The vendor code warns about
 "disable fan with Backlight on". There is deliberately no setter for
-`tm.temp`, `tm.enable`, `tm.policy`, `tm.protect` or `llc.mode` yet: the first
-two would blind or disable fan control. The other three are decoded above;
-whether to add setters for them is still open.
+`tm.temp` or `tm.enable`, which would blind or disable fan control, nor for
+`llc.mode`, whose module is disabled in the ini.

@@ -111,6 +111,7 @@ class RecordingAdb:
         self.sticky = sticky_brightness
         self.writes = []
         self.sticky_ptms = sticky_ptms
+        self.props = {"vendor.zy.power.ptms": ptms}
 
     def connect(self):
         pass
@@ -124,14 +125,18 @@ class RecordingAdb:
             return ""
         if cmd == "settings get system screen_brightness":
             return self.brightness + "\n"
-        if cmd.startswith("su 0 setprop vendor.zy.power.ptms "):
+        if cmd.startswith("su 0 setprop vendor.zy.power."):
             self.writes.append(cmd)
             if not self.su_ok:
                 return "su: permission denied\n__RC__=1\n"
-            self.ptms = self.sticky_ptms if self.sticky_ptms is not None else cmd.split("'")[1]
+            name = cmd.split()[3]
+            value = cmd.split("'")[1]
+            if name == "vendor.zy.power.ptms" and self.sticky_ptms is not None:
+                value = self.sticky_ptms
+            self.props[name] = value
             return "__RC__=0\n"
-        if cmd == "getprop vendor.zy.power.ptms":
-            return self.ptms + "\n"
+        if cmd.startswith("getprop vendor.zy.power."):
+            return self.props.get(cmd.split()[1], "") + "\n"
         raise AssertionError("unexpected command: %s" % cmd)
 
 
@@ -177,6 +182,58 @@ class Setters(unittest.TestCase):
         adb = RecordingAdb(shell_output(), su_ok=False)
         with self.assertRaisesRegex(z.GuardError, "setprop failed"):
             z.set_poll(adb, 200)
+
+
+class PolicyProtect(unittest.TestCase):
+    def test_policy_writes_and_reads_back(self):
+        adb = RecordingAdb(shell_output())
+        self.assertEqual(z.set_policy(adb, 1), ("", "1"))
+        self.assertEqual(adb.writes, ["su 0 setprop vendor.zy.power.tm.policy '1'; echo __RC__=$?"])
+
+    def test_policy_none_and_unknown_refused(self):
+        adb = RecordingAdb(shell_output())
+        for v in (4, -1, 5):
+            with self.assertRaisesRegex(z.GuardError, "not one of"):
+                z.set_policy(adb, v)
+        self.assertEqual(adb.writes, [])
+
+    def test_policy_default_clears(self):
+        adb = RecordingAdb(shell_output())
+        adb.props["vendor.zy.power.tm.policy"] = "2"
+        self.assertEqual(z.set_policy(adb, None), ("2", ""))
+
+    def test_protect_accepts_1_and_2(self):
+        for v in (1, 2):
+            adb = RecordingAdb(shell_output())
+            self.assertEqual(z.set_protect(adb, v), ("", str(v)))
+
+    def test_protect_zero_and_unknown_refused(self):
+        adb = RecordingAdb(shell_output())
+        for v in (0, 3, -1):
+            with self.assertRaisesRegex(z.GuardError, "not one of"):
+                z.set_protect(adb, v)
+        self.assertEqual(adb.writes, [])
+
+    def test_protect_guarded(self):
+        adb = RecordingAdb(shell_output(temp="76℃"))
+        with self.assertRaisesRegex(z.GuardError, "at or above 75"):
+            z.set_protect(adb, 1)
+        self.assertEqual(adb.writes, [])
+
+    def test_main_policy_default(self):
+        orig = z.Adb
+        fake = RecordingAdb(shell_output())
+        fake.props["vendor.zy.power.tm.policy"] = "3"
+        z.Adb = lambda target: fake
+        try:
+            o = io.StringIO()
+            with redirect_stdout(o), redirect_stderr(io.StringIO()):
+                rc = z.main(["policy", "default"])
+        finally:
+            z.Adb = orig
+        self.assertEqual(rc, 0)
+        self.assertEqual(fake.props["vendor.zy.power.tm.policy"], "")
+        self.assertIn("'3' -> ''", o.getvalue())
 
 
 class Guards(unittest.TestCase):
