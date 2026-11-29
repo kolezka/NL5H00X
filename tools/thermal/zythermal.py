@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Read the projector's light-source temperature, fan and brightness over adb.
+
+Read-only. Every value comes from a getprop, settings or logcat read; nothing
+is written to the device. Control commands are not implemented yet, because
+the meaning of the vendor.zy.power.* properties is not verified.
+
+  zythermal.py status            one reading, human readable
+  zythermal.py status --json     the same reading as JSON
+  zythermal.py watch [-i SEC]    repeat the reading until Ctrl-C
+
+The fan and thermal loop runs in vendor.hisilicon.hardware.hwtvmw@1.0-service
+(ZYPowerManager in /vendor/lib/libhitvservice.so). Its log lines are the only
+fan telemetry: there is no hwmon, pwm or thermal_zone node on this unit.
+
+Exit codes: 0 ok, 1 a value was missing or malformed, 2 device not reachable
+or not the expected model.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+DEFAULT_TARGET = "192.168.50.229:5555"
+EXPECTED_MODEL = "NL5H00X_TP"
+# /vendor/etc/ZYCustom.ini on the reference unit: WARNING 75000, EMERGENCY 80000.
+WARNING_C = 75.0
+EMERGENCY_C = 80.0
+
+TEMP_RE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*(?:℃|°C|C)?\s*$")
+DUTY_RE = re.compile(r"CoolingFan_(\d+) PWM Duty Change (\d+) => (\d+)!")
+FLAGS_RE = re.compile(r"CoolingFan_(\d+) bMaxSpeed=(\d) bAbnormal=(\d)!")
+
+
+class ReadError(Exception):
+    """A value was missing or could not be parsed."""
+
+
+class DeviceError(Exception):
+    """adb could not reach the expected device."""
+
+
+def parse_temp(raw):
+    """zysys.light_temp, for example '55.1℃ ', to a float in °C."""
+    if raw is None or raw.strip() == "":
+        raise ReadError("zysys.light_temp is empty")
+    m = TEMP_RE.match(raw)
+    if not m:
+        raise ReadError("zysys.light_temp is malformed: %r" % raw)
+    return float(m.group(1))
+
+
+def parse_bool_prop(name, raw):
+    v = (raw or "").strip()
+    if v == "":
+        raise ReadError("%s is empty" % name)
+    if v not in ("true", "false", "1", "0"):
+        raise ReadError("%s is malformed: %r" % (name, raw))
+    return v in ("true", "1")
+
+
+def parse_int(name, raw):
+    v = (raw or "").strip()
+    if v == "" or v == "null":
+        raise ReadError("%s is empty" % name)
+    try:
+        return int(v)
+    except ValueError:
+        raise ReadError("%s is malformed: %r" % (name, raw))
+
+
+def parse_fan_log(text):
+    """Latest duty and flags per fan from ZYPowerManager log lines.
+
+    The duty in 'Duty Change A => B' is the value the loop set (B). Returns
+    {fan_index: {"duty": int, "max_speed": bool, "abnormal": bool}}.
+    """
+    fans = {}
+    for line in text.splitlines():
+        m = DUTY_RE.search(line)
+        if m:
+            fans.setdefault(int(m.group(1)), {})["duty"] = int(m.group(3))
+            continue
+        m = FLAGS_RE.search(line)
+        if m:
+            f = fans.setdefault(int(m.group(1)), {})
+            f["max_speed"] = m.group(2) == "1"
+            f["abnormal"] = m.group(3) == "1"
+    if not fans:
+        raise ReadError("no ZYPowerManager fan lines in the log buffer")
+    for idx, f in fans.items():
+        missing = {"duty", "max_speed", "abnormal"} - set(f)
+        if missing:
+            raise ReadError("fan %d: no %s in the log buffer" % (idx, ", ".join(sorted(missing))))
+    return fans
+
+
+def classify(temp_c):
+    if temp_c >= EMERGENCY_C:
+        return "EMERGENCY"
+    if temp_c >= WARNING_C:
+        return "WARNING"
+    return "ok"
+
+
+class Adb:
+    def __init__(self, target, adb_path=None):
+        self.target = target
+        self.adb = adb_path or os.environ.get("ADB") or "/opt/homebrew/bin/adb"
+        self.env = dict(os.environ, ADB_USB="0")
+
+    def _run(self, args, timeout=20):
+        try:
+            p = subprocess.run([self.adb] + args, env=self.env, capture_output=True,
+                               text=True, timeout=timeout)
+        except FileNotFoundError:
+            raise DeviceError("adb not found at %s" % self.adb)
+        except subprocess.TimeoutExpired:
+            raise DeviceError("adb %s timed out" % " ".join(args[:1]))
+        return p
+
+    def connect(self):
+        # adb connect exits 0 even on failure, so judge by the text.
+        p = self._run(["connect", self.target])
+        out = (p.stdout + p.stderr).strip()
+        if "connected to" not in out:
+            raise DeviceError("adb connect %s: %s" % (self.target, out or "no output"))
+
+    def shell(self, cmd):
+        p = self._run(["-s", self.target, "shell", cmd])
+        if p.returncode != 0:
+            raise DeviceError("adb shell failed (exit %d): %s" % (p.returncode, p.stderr.strip()))
+        return p.stdout
+
+
+def read_status(adb):
+    adb.connect()
+    sep = "__ZYTHERMAL_SEP__"
+    out = adb.shell("; echo %s; ".join([
+        "getprop ro.product.model",
+        "getprop zysys.light_temp",
+        "getprop vendor.zy.power.tm.enable",
+        "settings get system screen_brightness",
+        "logcat -d -s ZYPowerManager:V | tail -n 200",
+    ]) % ((sep,) * 4))
+    parts = out.split(sep)
+    if len(parts) != 5:
+        raise ReadError("unexpected shell output: %d sections" % len(parts))
+    model = parts[0].strip()
+    if model != EXPECTED_MODEL:
+        raise DeviceError("model is %r, expected %s" % (model, EXPECTED_MODEL))
+    temp = parse_temp(parts[1].strip("\r\n"))
+    return {
+        "model": model,
+        "light_temp_c": temp,
+        "level": classify(temp),
+        "thermal_management": parse_bool_prop("vendor.zy.power.tm.enable", parts[2]),
+        "brightness": parse_int("screen_brightness", parts[3]),
+        "fans": parse_fan_log(parts[4]),
+    }
+
+
+def format_status(s):
+    lines = [
+        "model              %s" % s["model"],
+        "light temperature  %.1f °C (%s; warning %.0f, emergency %.0f)"
+        % (s["light_temp_c"], s["level"], WARNING_C, EMERGENCY_C),
+        "thermal management %s" % ("on" if s["thermal_management"] else "OFF"),
+        "brightness         %d/255" % s["brightness"],
+    ]
+    for idx in sorted(s["fans"]):
+        f = s["fans"][idx]
+        lines.append("fan %d              duty %d, max_speed %s, abnormal %s"
+                     % (idx, f["duty"], int(f["max_speed"]), int(f["abnormal"])))
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--target", default=os.environ.get("NL5H00X_ADB", DEFAULT_TARGET))
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    st = sub.add_parser("status")
+    st.add_argument("--json", action="store_true")
+    wa = sub.add_parser("watch")
+    wa.add_argument("-i", "--interval", type=float, default=5.0)
+    args = ap.parse_args(argv)
+
+    adb = Adb(args.target)
+    try:
+        if args.cmd == "status":
+            s = read_status(adb)
+            print(json.dumps(s, ensure_ascii=False) if args.json else format_status(s))
+            return 0
+        while True:
+            s = read_status(adb)
+            f = ", ".join("fan%d %d%s" % (i, v["duty"], " ABNORMAL" if v["abnormal"] else "")
+                          for i, v in sorted(s["fans"].items()))
+            print("%s  %.1f °C %s  %s  bl %d" % (time.strftime("%H:%M:%S"), s["light_temp_c"],
+                                                s["level"], f, s["brightness"]), flush=True)
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        return 0
+    except DeviceError as e:
+        print("error: %s" % e, file=sys.stderr)
+        return 2
+    except ReadError as e:
+        print("error: %s" % e, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
